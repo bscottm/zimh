@@ -1,5 +1,14 @@
 # Timer Event Separation - Architectural Fix
 
+> **Superseded.** This describes the intermediate design that introduced a
+> separate timer event structure, a mutex-protected `sim_wallclock_queue`,
+> the `sim_wallclock_entry` hand-off slot, `UNIT::timer_event`, and the
+> `_timer_thread`. All of that has since been replaced: wallclock events now
+> live by value in a min-heap (`src/simevents/minheap.c`) polled by an
+> ordinary UNIT on the main thread, with no timer thread and no lock. See
+> `src/simevents/wallclock.c`. The original problem statement below is still
+> a useful account of why `a_next` must stay dedicated to async I/O.
+
 ## Problem
 
 The original code had a fundamental design flaw where `UNIT::a_next` was used for two different purposes:

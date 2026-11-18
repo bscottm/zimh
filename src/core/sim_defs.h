@@ -374,22 +374,23 @@ struct DEVICE {
 #    define DEV_UFMASK (((1u << DEV_V_RSV) - 1) & ~((1u << DEV_V_UF) - 1))
 #    define DEV_RFLAGS (DEV_UFMASK | DEV_DIS) /* restored flags */
 
-#    ifdef SIM_ASYNCH_IO
-/* Timer event structure - separate from UNIT to avoid queue pointer conflicts.
+/* Unit event structure
  *
- * The wallclock timer queue uses this structure instead of threading UNITs
- * directly, which allows UNIT::a_next to be dedicated exclusively to the
- * async I/O queue without conflict.
+ * Events posted by asynchronous I/O. These events are used in two ways.
+ *
+ * Historical: The wallclock timer queue uses this structure instead of threading UNITs directly, which allows
+ * UNIT::a_next to be dedicated exclusively to the async I/O queue without conflicts or unintentional overlaps.
+ *
+ * The events live by value in a min-heap (see simevents/sim_wallclock.h), ordered by due_time.
  */
-typedef struct timer_event {
-    struct timer_event *next;   /* wallclock queue linkage */
-    UNIT *unit;                 /* backpointer to the UNIT */
-    double due_time;            /* due time for timer event */
-    double due_gtime;           /* due time (in instructions) */
-    double usec_delay;          /* time delay for timer event */
-    double usecs_remaining;     /* time balance for long delays */
-} TIMER_EVENT;
-#    endif
+typedef struct sim_unit_event {
+    UNIT *unit;                  /* backpointer to the UNIT */
+    uint64_t seq;                /* heap insertion order, breaks due_time ties */
+    double due_time;             /* due time for timer event */
+    double due_gtime;            /* due time (in instructions) */
+    double usec_delay;           /* time delay for timer event */
+    double usecs_remaining;      /* time balance for long delays */
+} SIM_UNIT_EVENT;
 
 /* Unit data structure
 
@@ -446,8 +447,6 @@ struct UNIT {
     bool a_polling_now;          /* polling active flag */
     int32_t a_poll_waiter_count; /* count of polling threads */
                                  /* waiting for this unit */
-    /* Asynchronous Timer control */
-    TIMER_EVENT *timer_event;    /* NULL or pointer to active timer event */
 #    endif
 };
 

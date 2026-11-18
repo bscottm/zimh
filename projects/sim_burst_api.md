@@ -1,0 +1,100 @@
+# Replace `sim_interval` with an instruction-burst API
+
+Status: proposed. Nothing here has been started. The wallclock timer thread
+removal (`src/simevents/`) was done first and does not depend on this.
+
+## Problem
+
+`sim_interval` is a bare global `int32_t` with two jobs: it is the hot
+loop's countdown, and it is the time remaining to the head of
+`sim_clock_queue`. About 70 files read and write it directly (552 references),
+using many idioms:
+
+- consume: `sim_interval--`, `sim_interval = sim_interval - 1`, `-= 1`
+- bulk consume: `sim_interval -= KBD_POLL_WAIT` (`m68ksim.c`)
+- refund: `sim_interval = sim_interval + 1` (HP3000)
+- force the event check: `sim_interval = 0` (AltairZ80, HP2100, HP3000)
+- fused decrement and test: `if (sim_interval-- <= 0)` (3B2)
+- read for time accounting (I7000, kx10, VAX)
+
+Consequences:
+
+1. **Nothing can bound the burst.** An event that must fire soon (a wallclock
+   event, or an asynchronous I/O completion posted by another thread) can only
+   be noticed when `sim_interval` expires. With an empty clock queue that is
+   `NOQUEUE_WAIT`, 1,000,000 instructions.
+2. **Only 8 of ~60 simulators call `aio_check_event()`.** The rest rely on
+   `sim_process_event` being reached, so asynchronous delivery latency is
+   whatever `sim_interval` happens to be.
+3. **It cannot be adjusted safely from outside.** Lowering `sim_interval`
+   to bring an event forward breaks `update_sim_time()`, which derives
+   elapsed instructions from `sim_interval` relative to
+   `sim_clock_queue->time`.
+4. **It is hard to test.** `test_sim_timer.c` has 24 direct pokes at the
+   global.
+
+## Proposal
+
+Treat the value as a *burst*: the number of instructions to run before the
+next event check. Hide it behind inline functions (no out-of-line call or
+atomic in the hot path):
+
+- `sim_burst_consume(n)`, `sim_burst_refund(n)`
+- `sim_burst_expired()`: pure test, true when remaining is `<= 0`. It must be
+  able to go negative: `sim_process_event` catches up on missed events.
+- `sim_burst_remaining()`
+- `sim_burst_expire()`: replaces `sim_interval = 0`
+
+The burst becomes `min(time to clock-queue head, async cap)`. The time to
+the clock-queue head is tracked separately from the burst so that capped
+sub-bursts do not corrupt `update_sim_time()`.
+
+### Async cap
+
+While asynchronous I/O is enabled, cap the burst at
+`sim_asynch_inst_latency` (4 usec at the current instructions/second). This
+replaces `aio_check_event()`, makes the 8-versus-60 inconsistency go away, and
+bounds cross-thread delivery latency without atomics in the hot loop.
+Measure first: at 100 MIPS the burst is about 400 instructions, so
+`sim_process_event` would run that often.
+
+### Lazy recompute
+
+Convert wall-clock distances to instructions at each burst boundary rather
+than eagerly whenever the execution rate changes. Rate recalibration is then
+corrected within one burst.
+
+## Staging
+
+1. Add the API and convert all simulators mechanically with no behavior
+   change. Defining `sim_interval()` as a function-like macro makes the
+   compiler find every unconverted use. The common idioms can be scripted;
+   I7000 (about 165 references) and kx10 (58) need hand review.
+2. Move clock-queue head tracking behind the API.
+3. Add the async cap.
+4. Optionally let `sim_wallclock_schedule` clamp the burst directly, which
+   would make the poll UNIT in `wallclock.c` unnecessary.
+
+Each step must be protected by tests before the change (see
+`projects/TESTING.md`): characterization tests for `sim_process_event`
+catch-up, `update_sim_time()` accounting, `sim_idle()`, and each idiom above.
+
+## Risks
+
+- Hot-path cost: the functions must be `static inline` over a plain
+  `int32_t`.
+- Time accounting is the real change in step 2; `sim_gtime()` correctness is
+  what the tests must pin down.
+- Large mechanical churn across simulators that are otherwise untouched.
+
+## Related cleanups found while doing the wallclock work
+
+- `sim_timer_inst_per_sec()` returns 0 before any clock is calibrated. Callers
+  such as the wallclock poll then compute a zero-instruction delay and rearm
+  at the minimum of one instruction. Consider a documented fallback rate.
+- `sim_idle_rate_ms` was a file-static in `sim_timer.c`; it is now exported
+  from `sim_timer.h` but still a bare global. It should be exposed through
+  an accessor or move with the timer state.
+- `sim_timer_activate_after()` mixes unit-mapping, long-delay
+  coscheduling, and queue placement in one 120-line function. It would be
+  easier to test split into those three steps.
