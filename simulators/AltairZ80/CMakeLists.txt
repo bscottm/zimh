@@ -31,6 +31,14 @@ set_target_properties(altairz80_m68kmake PROPERTIES
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
 )
+# MSVC 19.44 (VS 2022 17.14) miscompiles the op_mask/op_match loop in
+# m68kmake.c at /O2: bit 14 is dropped from every generated mask, so the
+# opcode table has no 0xff00 entry and m68ki_build_opcode_table() runs off
+# its end, with crashes that depend on link layout.  The generator runs
+# once per build and speed is irrelevant, so build it unoptimized.
+if (MSVC)
+    target_compile_options(altairz80_m68kmake PRIVATE /Od)
+endif ()
 
 # Generate Musashi opcode tables in the build tree.  The subtree stays a clean
 # upstream import, and CMake treats the generated source as a build artifact.
@@ -167,4 +175,16 @@ if (Python3_Interpreter_FOUND)
             LABELS "zimh;integration;zimh-AltairZ80"
             ENVIRONMENT
             "SIMH_TEST_OUTPUT_DIR=${altairz80_wd179x_index_pulse_output_dir}")
+
+    add_test(
+        NAME zimh-altairz80-m68kops-table
+        COMMAND
+            ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/m68kops_table_test.py"
+            "${altairz80_m68kops_c}")
+
+    set_tests_properties(
+        zimh-altairz80-m68kops-table
+        PROPERTIES
+            LABELS "zimh;integration;zimh-AltairZ80")
 endif ()
