@@ -11,10 +11,14 @@ endif()
 # Safely auto-detect and inject vcpkg if the environment variable is present,
 # but ONLY if the user hasn't specified their own toolchain file.
 if(NOT DEFINED CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VCPKG_ROOT})
-    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
-        CACHE FILEPATH "Auto-detected vcpkg toolchain"
-    )
-    message(STATUS "Auto-detected VCPKG_ROOT: Using vcpkg toolchain.")
+   if (NOT DEFINED ENV{MSYSTEM})
+       set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+           CACHE FILEPATH "Auto-detected vcpkg toolchain"
+        )
+       message(STATUS "Auto-detected VCPKG_ROOT: Using vcpkg toolchain.")
+   else ()
+       message(WARNING "MSYSTEM environment variable defined, ignoring VCPKG_ROOT")
+   endif ()
 endif()
 
 # MSVC Runtime Library abstraction policy (Must be set before project())
@@ -183,7 +187,7 @@ if(WITH_UNIT_TESTS)
     add_library(unittest INTERFACE)
     set(unittest_cmocka_target unittest)
 
-    if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    if (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT DEFINED ENV{MSYSTEM})
         find_package(cmocka CONFIG QUIET)
     else()
         find_package(PkgConfig QUIET)

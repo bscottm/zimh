@@ -21,6 +21,7 @@ add_simulator(i650
     PKG_FAMILY ibm_family
     TEST i650)
 
+## Applies to Windows native and MSys/MinGW64:
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
     if (MSVC)
         set(I650_STACK_FLAG "/STACK:8388608")

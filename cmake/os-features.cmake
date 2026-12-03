@@ -572,6 +572,8 @@ target_compile_definitions(sim_support PUBLIC
 # disabled. Also squelch the deprecation warnings (these warnings can be enabled
 # via the -DENABLE_WINAPI_DEPRECATION_WARNINGS:Bool=On flag at configure
 # time.)
+#
+# MSys/MinGW64: Add __USE_MINGW_ANSI_STDIO=1 to squelch the "z" format warnings.
 if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
     target_link_libraries(sim_support INTERFACE ws2_32 winmm)
     target_compile_definitions(sim_support INTERFACE HAVE_WINMM)
@@ -583,6 +585,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
             _CRT_SECURE_NO_WARNINGS
         )
     endif()
+
+    if (DEFINED ENV{MSYSTEM})
+        target_compile_definitions(sim_support INTERFACE __USE_MINGW_ANSI_STDIO=1)
+    endif ()
 endif()
 
 # Cygwin also wants winmm. Note: Untested but should work.

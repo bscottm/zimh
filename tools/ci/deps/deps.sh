@@ -43,7 +43,8 @@ install_mingw32() {
 	mingw-w64-i686-freetype \
         mingw-w64-i686-SDL2 \
 	mingw-w64-i686-SDL2_ttf \
-	mingw-w64-i686-cmocka
+	mingw-w64-i686-cmocka \
+        bison
 }
 
 install_mingw64() {
@@ -57,7 +58,8 @@ install_mingw64() {
         mingw-w64-x86_64-SDL2 \
 	mingw-w64-x86_64-SDL2_ttf \
 	mingw-w64-x86_64-libpcap \
-	mingw-w64-x86_64-cmocka
+	mingw-w64-x86_64-cmocka \
+        bison
 }
 
 install_ucrt64() {
@@ -71,7 +73,8 @@ install_ucrt64() {
         mingw-w64-ucrt-x86_64-SDL2 \
 	mingw-w64-ucrt-x86_64-SDL2_ttf \
 	mingw-w64-ucrt-x86_64-libpcap \
-	mingw-w64-ucrt-x86_64-cmocka
+	mingw-w64-ucrt-x86_64-cmocka \
+        bison
 }
 
 install_clang64() {

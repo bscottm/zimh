@@ -7,11 +7,15 @@
    11-Jun-2013  MB      First version
 */
 
+// For Windows gcc, clang, MSVC:
+#define _USE_MATH_DEFINES
+
 #if defined(HAVE_LIBPNG) && defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
 #include <png.h>
 #endif
 #include <stdbool.h>
 #include <stdint.h>
+#include <math.h>
 
 #include "sim_video.h"
 #include "sim_video_internal.h"
