@@ -9920,88 +9920,84 @@ if (sim_deb && (sim_deb != stdout)) {
 return stat;
 }
 
-const char *sim_fmt_secs (double seconds)
+const char *sim_fmt_secs(double seconds)
 {
-static char buf[60];
-char frac[16] = "";
-const char *sign = "";
-double val = seconds;
-double days, hours, mins, secs, msecs, usecs;
+    static char buf[60];
+    char frac[8] = ""; /* ".mmmuuu", trailing 0s trimmed */
+    const char *sign = (seconds < 0.0) ? "-" : "";
+    uint64_t total_us, total_s, us;
+    unsigned days, hours, mins, secs;
 
-if (val == 0.0)
-    return "";
-if (val < 0.0) {
-    sign = "-";
-    val = -val;
+    if (seconds == 0.0)
+        return "";
+
+    total_us = (uint64_t)(fabs(seconds) * 1e6 + 0.5); /* round to usec once */
+    total_s = total_us / 1000000;
+    us = total_us % 1000000;                          /* sub-second part */
+    days = (unsigned)(total_s / 86400);
+    hours = (unsigned)(total_s / 3600 % 24);
+    mins = (unsigned)(total_s / 60 % 60);
+    secs = (unsigned)(total_s % 60);
+
+    if (us != 0) {
+        size_t len;
+
+        snprintf(frac, sizeof(frac), ".%06u", (unsigned)us);
+        for (len = strlen(frac); frac[len - 1] == '0'; len--)
+            frac[len - 1] = '\0';
     }
-days = floor (val / (24.0*60.0*60.0));
-val -= (days * 24.0*60.0*60.0);
-hours = floor (val / (60.0*60.0));
-val -= (hours * 60.0 * 60.0);
-mins = floor (val / 60.0);
-val -= (mins * 60.0);
-secs = floor (val);
-val -= secs;
-val *= 1000.0;
-msecs = floor (val);
-val -= msecs;
-val *= 1000.0;
-usecs = floor (val+0.5);
-if (usecs == 1000.0) {
-    usecs = 0.0;
-    msecs += 1;
-    }
-if ((msecs > 0.0) || (usecs > 0.0)) {
-    snprintf (frac, sizeof (frac), ".%03.0f%03.0f", msecs, usecs);
-    while (frac[strlen (frac) - 1] == '0')
-        frac[strlen (frac) - 1] = '\0';
-    if (strlen (frac) == 1)
-        frac[0] = '\0';
-    }
-if (days > 0)
-    snprintf (buf, sizeof (buf), "%s%.0f day%s %02.0f:%02.0f:%02.0f%s hour%s", sign, days, (days != 1)? "s" : "", hours, mins, secs, frac, (days == 1) ? "s" : "");
-else
-    if (hours > 0)
-        snprintf (buf, sizeof (buf), "%s%.0f:%02.0f:%02.0f%s hour", sign, hours, mins, secs, frac);
-    else
-        if (mins > 0)
-            snprintf (buf, sizeof (buf), "%s%.0f:%02.0f%s minute", sign, mins, secs, frac);
-        else
-            if (secs > 0)
-                snprintf (buf, sizeof (buf), "%s%.0f%s second", sign, secs, frac);
-            else
-                if (msecs > 0) {
-                    if (usecs > 0)
-                        snprintf (buf, sizeof (buf), "%s%.0f.%s msec", sign, msecs, frac+4);
-                    else
-                        snprintf (buf, sizeof (buf), "%s%.0f msec", sign, msecs);
-                    }
-                else
-                    snprintf (buf, sizeof (buf), "%s%.0f usec", sign, usecs);
-if (0 != strncmp ("1 ", buf, 2))
-    strlcat (buf, "s", sizeof (buf));
-return buf;
+
+    if (days > 0)
+        snprintf(buf, sizeof(buf), "%s%u day%s %02u:%02u:%02u%s hours", sign, days, (days == 1) ? "" : "s", hours, mins,
+                 secs, frac);
+    else if (hours > 0)
+        snprintf(buf, sizeof(buf), "%s%u:%02u:%02u%s hours", sign, hours, mins, secs, frac);
+    else if (mins > 0)
+        snprintf(buf, sizeof(buf), "%s%u:%02u%s minutes", sign, mins, secs, frac);
+    else if (secs > 0)
+        snprintf(buf, sizeof(buf), "%s%u%s second%s", sign, secs, frac, (secs == 1 && us == 0) ? "" : "s");
+    else if (us >= 1000) { /* frac+4 is the sub-msec digits */
+        unsigned msecs = (unsigned)(us / 1000);
+        bool sub_ms = (us % 1000) != 0;
+
+        snprintf(buf, sizeof(buf), "%s%u%s%s msec%s", sign, msecs, sub_ms ? "." : "", sub_ms ? frac + 4 : "",
+                 (msecs == 1 && !sub_ms) ? "" : "s");
+    } else
+        snprintf(buf, sizeof(buf), "%s%u usec%s", sign, (unsigned)us, (us == 1) ? "" : "s");
+    return buf;
 }
 
-const char *sim_fmt_numeric (double number)
+/* Format a double value as a comma-separated string, e.g., 1234567.0 -> "1,234,567"
+ *
+ * Two bugs fixed in this version as compared to the original SIMH code:
+ *
+ * 1. Negative values. -123 came out as -,123, because the sign counted as a digit position. The sign is now
+ *    copied first, and only the digits are grouped.
+ *
+ * 2. Buffer overflow. buf[60] is too small for large values. %.0f of 1e60 is 61 characters, and with commas
+ *    it's about 81, which writes past buf. The buffers are now sized for DBL_MAX, which is 309 digits plus a
+ *    sign and 102 commas.
+ */
+ const char *sim_fmt_numeric(double number)
 {
-static char buf[60];
-char tmpbuf[60];
-size_t len;
-uint32_t c;
-char *p;
+    static char buf[512]; /* DBL_MAX: 309 digits + commas */
+    char digits[330];
+    const char *src = digits;
+    char *dst = buf;
+    size_t remaining;
 
-snprintf (tmpbuf, sizeof (tmpbuf), "%.0f", number);
-len = strlen (tmpbuf);
-for (c=0, p=buf; c < len; c++) {
-    if ((c > 0) &&
-        (sim_isdigit (tmpbuf[c])) &&
-        (0 == ((len - c) % 3)))
-        *(p++) = ',';
-    *(p++) = tmpbuf[c];
+    snprintf(digits, sizeof(digits), "%.0f", number);
+    if (*src == '-')
+        *dst++ = *src++;
+    if (!sim_isdigit(*src)) /* "inf", "nan": nothing to group */
+        return strcpy(buf, digits);
+    for (remaining = strlen(src); remaining > 0; remaining--) {
+        *dst++ = *src++;
+        if ((remaining > 1) && (remaining % 3 == 1))
+            *dst++ = ','; /* 3 digits or a multiple remain */
     }
-*p = '\0';
-return buf;
+    *dst = '\0';
+    return buf;
 }
 
 /* Event queue package
