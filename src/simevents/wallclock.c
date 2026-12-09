@@ -10,6 +10,7 @@
 #endif
 
 #include "sim_defs.h"
+#include "scp_context.h"
 #include "sim_timer.h"
 
 #if defined(SIM_ASYNCH_CLOCKS)
@@ -26,26 +27,49 @@ bool sim_timer_thread_running = false;
 static bool _sim_wallclock_cancel(UNIT *uptr);
 static bool _sim_wallclock_is_active(UNIT *uptr);
 
-static int sim_timespec_compare(struct timespec *a, struct timespec *b)
+/* Nanoseconds per second. */
+static const long NSEC_PER_SEC = 1000000000;
+/* Microseconds per second. Double. */
+static const double USEC_PER_SEC_d = 1000000.0;
+
+/* Normalize the timespec, ensure tv_nsec < 1e9 */
+static inline void normalize_timespec(struct timespec *tspec)
 {
-    while (a->tv_nsec >= 1000000000) {
-        a->tv_nsec -= 1000000000;
-        ++a->tv_sec;
+    while (tspec->tv_nsec >= NSEC_PER_SEC) {
+        tspec->tv_nsec -= NSEC_PER_SEC;
+        ++tspec->tv_sec;
     }
-    while (b->tv_nsec >= 1000000000) {
-        b->tv_nsec -= 1000000000;
-        ++b->tv_sec;
-    }
-    if (a->tv_sec < b->tv_sec)
+}
+    
+/* Compare two timespec-s, a and b. This function copies the timespec stuctures
+ * and normalizes them when the tv_nsec member is more than 1e9 nanoseconds.
+ *
+ * Returns:
+ * -1: a < b
+ *  0: a == b
+ *  1: a > b
+ */
+static int sim_timespec_compare(const struct timespec *a, const struct timespec *b)
+{
+    struct timespec a_copy = *a;
+    struct timespec b_copy = *b;
+
+    normalize_timespec(&a_copy);
+    normalize_timespec(&b_copy);
+
+    if (a_copy.tv_sec < b_copy.tv_sec)
         return -1;
-    if (a->tv_sec > b->tv_sec)
+
+    if (a_copy.tv_sec > b_copy.tv_sec)
         return 1;
-    if (a->tv_nsec < b->tv_nsec)
+
+    if (a_copy.tv_nsec < b_copy.tv_nsec)
         return -1;
-    if (a->tv_nsec > b->tv_nsec)
+
+    if (a_copy.tv_nsec > b_copy.tv_nsec)
         return 1;
-    else
-        return 0;
+
+    return 0;
 }
 
 static THREAD_FUNC_DEFN(_timer_thread)
@@ -75,7 +99,7 @@ static THREAD_FUNC_DEFN(_timer_thread)
         if ((tptr = (SIM_UNIT_EVENT *) sim_atomic_ptr_get(&sim_wallclock_entry)) != NULL) { /* something to insert in queue? */
             sim_debug(TIMER_DBG_TIM, &sim_timer_dev, "_timer_thread() - timing %s for %s\n",
                       sim_uname(tptr->unit),
-                      sim_fmt_secs(tptr->usec_delay / 1000000.0));
+                      sim_fmt_secs(tptr->usec_delay / USEC_PER_SEC_d));
 
             sim_atomic_ptr_put(&sim_wallclock_entry, NULL);
 
@@ -105,7 +129,7 @@ static THREAD_FUNC_DEFN(_timer_thread)
             due_time.tv_nsec = 0;
         }
         (void)sim_clock_gettime(CLOCK_REALTIME, &start_time);
-        wait_usec = floor(1000000.0 * (sim_timespec_to_double(&due_time) - sim_timespec_to_double(&start_time)));
+        wait_usec = floor(USEC_PER_SEC_d * (sim_timespec_to_double(&due_time) - sim_timespec_to_double(&start_time)));
         if (sim_wallclock_queue == NULL)
             sim_debug(TIMER_DBG_TIM, &sim_timer_dev, "_timer_thread() - waiting forever\n");
         else
@@ -215,7 +239,7 @@ void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr)
                     fprintf(st, " unit %d", (int32_t)(uptr - dptr->units));
             } else
                 fprintf(st, "  Unknown");
-            tim = sim_fmt_secs(tptr->usec_delay / 1000000.0);
+            tim = sim_fmt_secs(tptr->usec_delay / USEC_PER_SEC_d);
             sim_double_to_timespec(&due, tptr->due_time);
             time_t_due = (time_t)due.tv_sec;
             {
@@ -246,8 +270,8 @@ t_stat sim_wallclock_schedule(double usec_delay)
 
         tptr->unit = uptr;
         tptr->usec_delay = usec_delay;
-        tptr->due_time = d_now + (usec_delay / 1000000.0);
-        tptr->due_gtime = sim_gtime() + (sim_timer_inst_per_sec() * (usec_delay / 1000000.0));
+        tptr->due_time = d_now + (usec_delay / USEC_PER_SEC_d);
+        tptr->due_gtime = sim_gtime() + (sim_timer_inst_per_sec() * (usec_delay / USEC_PER_SEC_d));
         tptr->usecs_remaining = uptr->usecs_remaining;
 
         uptr->timer_event = tptr;
