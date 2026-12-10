@@ -6,6 +6,15 @@ add_unit_test(unit-sim-fio
         ${PROJECT_SOURCE_DIR}/tests/unit/support
 )
 
+add_unit_test(unit-sim-aio
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_aio.c
+    INCLUDES
+        ${PROJECT_SOURCE_DIR}/tests/unit/support
+    USES_AIO
+)
+
 add_unit_test(unit-sim-host-path
     LABEL unit
     SOURCES
