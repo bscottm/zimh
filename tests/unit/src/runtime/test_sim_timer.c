@@ -12,6 +12,7 @@
 #include "sim_defs.h"
 #include "sim_timer_internal.h"
 #include "sim_timer.h"
+#include "simevents/sim_wallclock.h"
 #include "test_scp_fixture.h"
 #include "test_simh_personality.h"
 #include "test_support.h"
@@ -781,6 +782,7 @@ static void test_sim_timer_activate_after_bounds_long_running_delay (
     void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
+    SIM_UNIT_EVENT ev;
 
     sim_is_running = true;
 
@@ -788,9 +790,11 @@ static void test_sim_timer_activate_after_bounds_long_running_delay (
         sim_timer_activate_after (&fixture->target_unit, 30000000000000.0),
         SCPE_OK);
 
+    /* A delay this long waits in the wallclock queue; it is bounded to
+       0x7fffffff instructions only when it is moved to the event queue. */
     assert_true (sim_is_active (&fixture->target_unit));
-    assert_int_equal (fixture->target_unit.time, 0x7fffffff);
-    assert_int_equal (sim_interval, 0x7fffffff);
+    assert_true (sim_wallclock_find (&fixture->target_unit, &ev));
+    assert_float_equal (ev.usec_delay, 30000000000000.0, 0.5);
 }
 
 /* Verify small non-zero wall-clock activations still get one event-queue

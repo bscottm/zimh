@@ -21,8 +21,6 @@ typedef t_stat (*ACTIVATE_API)(UNIT *unit, int32_t interval);
 #        include "sim_atomic_ptr.h"
 #        include "sim_threads.h"
 
-#        define SIM_ASYNCH_CLOCKS 1
-
 extern sim_mutex_t sim_asynch_lock;
 extern sim_cond_t sim_asynch_wake;
 extern sim_mutex_t sim_debug_lock;

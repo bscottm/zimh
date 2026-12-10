@@ -227,12 +227,13 @@ void aio_in_main_thread(UNIT *unit)
  */
 bool unit_has_aio_pending(UNIT *uptr)
 {
+    /* a_is_active is also how the wallclock queue reports a pending event,
+     * so it is consulted even when asynchronous I/O is not built. */
+    if (uptr->a_is_active != NULL && uptr->a_is_active(uptr))
+        return true;
 #if defined(SIM_ASYNCH_IO)
-    return ((uptr->a_is_active != NULL && uptr->a_is_active(uptr)) ||
-            (bool)sim_atomic_get(&uptr->a_is_queued));
+    return (bool)sim_atomic_get(&uptr->a_is_queued);
 #else
-    /* Never have pending AIO in the !SIM_ASYNCH_IO path. */
-    (void)uptr;  /* Suppress unused parameter warning */
     return false;
 #endif
 }

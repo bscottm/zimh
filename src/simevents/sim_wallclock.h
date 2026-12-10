@@ -99,24 +99,31 @@ void sim_wallclock_init(void);
 /* Wallclock queue shutdown: migrate pending events to the normal queue. */
 void sim_wallclock_shutdown(void);
 
-/* Show the queue. Note: Can be called if SIM_ASYNCH_CLOCKS isn't defined. */
+/* Show the queue. */
 void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr);
+
+/* Delays of at most this many microseconds (or one host sleep interval, if
+ * longer) are not queued: they are converted to an instruction count at
+ * once. The queue delivers events by host time, so the instructions that
+ * execute before one fires vary, and guest software that times 10-60 Hz
+ * device clocks by counting instructions (diagnostics do) needs those to
+ * stay deterministic. */
+#    define SIM_WALLCLOCK_MIN_USEC_DEFAULT 100000.0
+extern double sim_wallclock_min_usec;
 
 /* Try to schedule `uptr` to fire after `usec_delay` microseconds of host time.
  *
  * Returns true if the wallclock queue took the event, with the status in
  * `*stat`. Returns false if the caller should activate the UNIT on the normal
- * instruction-count queue instead: asynchronous clocks are off or the delay
- * is too short to be worth a host-time wait. */
+ * instruction-count queue instead because the delay is too short to be worth
+ * a host-time wait (see sim_wallclock_min_usec). */
 bool sim_wallclock_schedule(UNIT *uptr, double usec_delay, t_stat *stat);
 
 /* Copy the pending wallclock event for exactly `uptr` to `*ev`. Returns false
- * if it has none, including when asynchronous clocks are not in use. */
+ * if it has none. */
 bool sim_wallclock_find(const UNIT *uptr, SIM_UNIT_EVENT *ev);
 
-#if defined(SIM_ASYNCH_CLOCKS)
 /* Internal device that owns the poll UNIT; registered by sim_timer_init. */
 extern DEVICE sim_wallclock_dev;
-#endif
 
 #endif

@@ -17,7 +17,8 @@ Rename current identifier-like uses, including:
   `asynch_io_latency`
 - C functions, such as `sim_set_asynch` and `sim_show_asynch`
 - preprocessor macros and compile definitions, such as `SIM_ASYNCH_IO`,
-  `SIM_ASYNCH_CLOCKS`, `SIM_ASYNCH_MUX`, and `NO_ASYNCH_MUX`
+  `SIM_ASYNCH_MUX`, and `NO_ASYNCH_MUX` (`SIM_ASYNCH_CLOCKS` was removed;
+  see `projects/TIME_TESTING.md`)
 - CMake variables or compile-definition lists that inject those names
 - help and documentation macro names, such as `HLP_SET_ASYNCH`
 - current comments and project documentation that name the changed
@@ -61,8 +62,8 @@ The safest initial implementation is to rename internal identifiers and add
    - Update adjacent comments that refer to those fields.
 
 2. Core/build macro cleanup
-   - Rename `SIM_ASYNCH_IO`, `SIM_ASYNCH_CLOCKS`, and `SIM_ASYNCH_MUX` to
-     `SIM_ASYNC_IO`, `SIM_ASYNC_CLOCKS`, and `SIM_ASYNC_MUX`.
+   - Rename `SIM_ASYNCH_IO` and `SIM_ASYNCH_MUX` to `SIM_ASYNC_IO` and
+     `SIM_ASYNC_MUX`.
    - Rename `NO_ASYNCH_MUX` and `TMUF_NOASYNCH` if those flag names are
      included in this cleanup.
    - Update CMake compile-definition injection and all guarded source code.

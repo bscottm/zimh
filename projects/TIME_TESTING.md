@@ -130,20 +130,22 @@ This file also needs structural cleanup beyond simple API replacement:
 
 ### SIM_ASYNCH_CLOCKS
 
-`SIM_ASYNCH_CLOCKS` is part of this cleanup because it affects how timer
-events are driven.
+The `SIM_ASYNCH_CLOCKS` compile-time macro no longer exists. The wallclock
+queue (`src/simevents/wallclock.c`) is always built. It is a min-heap of
+host-time due events, polled by an ordinary UNIT in the instruction-count
+event queue; there is no timer thread and no lock (see
+`projects/timer_event_separation.md` and `projects/sim_burst_api.md`).
 
-From the current code:
+- `sim_asynch_timer` is gone. Long `sim_activate_after` delays always use
+  the wallclock queue, and the clock calibration and idle logic always use
+  the direct (non-asynchronous) rules, which keeps instruction-counted
+  timing deterministic. `SET CLOCK ASYNCH` / `NOASYNCH` remain as
+  deprecated no-ops for script compatibility.
+- `UNIT::a_is_active` exists in every build so the wallclock queue can
+  answer `sim_is_active` without asynchronous I/O.
 
-- it is enabled only when asynchronous I/O support is available
-- it allows clocks to run asynchronously via the wallclock queue and
-  related timer-thread logic
-- `sim_asynch_timer` represents whether asynchronous clock operation is
-  active at runtime
-
-The time-wrapper work should not try to redesign asynchronous clocks at
-the same time, but it must not make that code harder to separate and
-test later.
+The queue reads host time through the sim_time seam, so its tests script
+time deterministically (`tests/unit/src/simevents/test_wallclock.c`).
 
 ### SCP And Console Formatting
 
