@@ -120,8 +120,12 @@ int sim_aio_update_queue(void)
             ++migrated;
             uptr = q;
             q = q->a_next;
+            /* Clearing a_is_queued hands the UNIT back to the posting threads:
+             * from that instant one may claim it and relink a_next. So the
+             * link must be cleared first, and the UNIT's queue state must not
+             * be written after the flag is cleared. */
+            uptr->a_next = NULL;
             sim_atomic_put(&uptr->a_is_queued, (sim_atomic_type_t)false); /* Clear queued flag */
-            uptr->a_next = NULL; /* hygiene */
             if (uptr->a_activate_call != &sim_activate_notbefore) {
                 a_event_time = uptr->a_event_time - ((sim_asynch_inst_latency + 1) / 2);
                 if (a_event_time < 0)
