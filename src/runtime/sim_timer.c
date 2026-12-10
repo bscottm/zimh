@@ -165,7 +165,7 @@ static double sim_inst_per_sec_last = 0; /* shadow value when at sim> prompt */
 static uint32_t sim_stop_time = 0;       /* time when sim_stop_timer_services was called */
 double sim_time_at_sim_prompt = 0;       /* time spent processing commands from sim> prompt */
 
-static uint32_t sim_idle_rate_ms = 0;    /* Minimum Sleep time */
+uint32_t sim_idle_rate_ms = 0;           /* Minimum Sleep time */
 static uint32_t sim_os_sleep_min_ms = 0;
 static uint32_t sim_os_sleep_inc_ms = 0;
 static uint32_t sim_os_clock_resoluton_ms = 0;
@@ -845,6 +845,10 @@ bool sim_timer_init(void)
     sim_stop_unit.action = &sim_timer_stop_svc;
     SIM_INTERNAL_UNIT.flags = UNIT_IDLE;
     sim_register_internal_device(&sim_timer_dev);         /* Register Clock Assist device */
+    sim_wallclock_init();
+#if defined(SIM_ASYNCH_CLOCKS)
+    sim_register_internal_device(&sim_wallclock_dev);     /* Register Wallclock poll device */
+#endif
     sim_register_internal_device(&sim_throttle_dev);      /* Register Throttle Device */
     sim_throttle_unit.action = &sim_throt_svc;
     sim_register_clock_unit_tmr(&SIM_INTERNAL_UNIT, SIM_INTERNAL_CLK);
@@ -2385,8 +2389,6 @@ void sim_start_timer_services(void)
     }
     if (sim_timer_stop_time > sim_gtime())
         sim_activate_abs(&sim_stop_unit, (int32_t)(sim_timer_stop_time - sim_gtime()));
-
-    sim_wallclock_thread_start();
 }
 
 void sim_stop_timer_services(void)
@@ -2593,8 +2595,8 @@ t_stat sim_timer_activate_after(UNIT *uptr, double usec_delay)
         inst_delay_d = (double)0x7fffffff; /* Bound delay to avoid overflow.  */
     inst_delay = (int32_t)inst_delay_d;
 
-    if ((stat = sim_wallclock_schedule(usec_delay)) != SCPE_OK)
-        return stat;
+    if (sim_wallclock_schedule(uptr, usec_delay, &stat))
+        return stat; /* Queued by wall-clock due time */
 
     stat = _sim_activate(uptr, inst_delay); /* queue it now */
     sim_debug(DBG_TIM, &sim_timer_dev,
@@ -2817,115 +2819,24 @@ t_stat sim_timer_cancel(UNIT *uptr)
     return SCPE_IERR;
 }
 
-#if defined(SIM_ASYNCH_CLOCKS)
-static bool _sim_wallclock_cancel(UNIT *uptr)
-{
-    int32_t tmr;
-    bool b_return = false;
-
-    sim_aio_update_queue();
-    sim_mutex_lock(&sim_timer_lock);
-    /* If this is a clock unit, we need to cancel both this and the related timer unit */
-    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        RTC *rtc = &rtcs[tmr];
-
-        if (rtc->clock_unit == uptr) {
-            uptr = &sim_timer_units[tmr];
-            break;
-        }
-    }
-    if (uptr->timer_event != NULL) {
-        SIM_UNIT_EVENT *tptr = uptr->timer_event;
-        SIM_UNIT_EVENT *cptr;
-
-        if (tptr == sim_wallclock_entry) { /* Pending on the queue? */
-            sim_wallclock_entry = NULL;
-            free(tptr);
-            uptr->timer_event = NULL;
-            sim_debug(DBG_QUE, &sim_timer_dev, "Canceled Queue Pending Timer Event for %s\n", sim_uname(uptr));
-        } else {
-            if (tptr == sim_wallclock_queue) {
-                sim_wallclock_queue = tptr->next;
-                free(tptr);
-                uptr->timer_event = NULL;
-                sim_debug(DBG_QUE, &sim_timer_dev, "Canceled Top Timer Event for %s\n", sim_uname(uptr));
-                sim_cond_signal(&sim_timer_wake);
-            } else {
-                for (cptr = sim_wallclock_queue; (cptr != NULL); cptr = cptr->next) {
-                    if (cptr->next == tptr) {
-                        cptr->next = tptr->next;
-                        free(tptr);
-                        uptr->timer_event = NULL;
-                        sim_debug(DBG_QUE, &sim_timer_dev, "Canceled Timer Event for %s\n", sim_uname(uptr));
-                        break;
-                    }
-                }
-            }
-        }
-        if (uptr->timer_event == NULL) { /* Was canceled? */
-            uptr->cancel = NULL;
-            uptr->a_is_active = NULL;
-            if (tmr <= SIM_NTIMERS) { /* Timer Unit? */
-                RTC *rtc = &rtcs[tmr];
-
-                rtc->clock_unit->cancel = NULL;
-                rtc->clock_unit->a_is_active = NULL;
-            }
-            b_return = true;
-        }
-    }
-    sim_mutex_unlock(&sim_timer_lock);
-    return b_return;
-}
-
-static bool _sim_wallclock_is_active(UNIT *uptr)
-{
-    int32_t tmr;
-
-    if (uptr->timer_event != NULL)
-        return true;
-    /* If this is a clock unit, we need to examine the related timer unit instead */
-    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        RTC *rtc = &rtcs[tmr];
-
-        if (rtc->clock_unit == uptr)
-            return (sim_timer_units[tmr].timer_event != NULL);
-    }
-    return false;
-}
-#endif /* defined(SIM_ASYNCH_CLOCKS) */
-
 int32_t _sim_timer_activate_time(UNIT *uptr)
 {
     UNIT *cptr;
     int32_t tmr;
 
 #if defined(SIM_ASYNCH_CLOCKS)
-    if (uptr->a_is_active == &_sim_wallclock_is_active) {
-        double d_result;
-        SIM_UNIT_EVENT *tptr;
+    {
+        SIM_UNIT_EVENT tptr;
 
-        sim_mutex_lock(&sim_timer_lock);
-        if (uptr->timer_event == sim_wallclock_entry) {
-            d_result = uptr->timer_event->due_gtime - sim_gtime();
+        if (sim_wallclock_find(uptr, &tptr)) {
+            double d_result = tptr.due_gtime - sim_gtime();
+
             if (d_result < 0.0)
                 d_result = 0.0;
             if (d_result > (double)0x7FFFFFFE)
                 d_result = (double)0x7FFFFFFE;
-            sim_mutex_unlock(&sim_timer_lock);
             return ((int32_t)d_result) + 1;
         }
-        for (tptr = sim_wallclock_queue; tptr != NULL; tptr = tptr->next)
-            if (uptr->timer_event == tptr) {
-                d_result = tptr->due_gtime - sim_gtime();
-                if (d_result < 0.0)
-                    d_result = 0.0;
-                if (d_result > (double)0x7FFFFFFE)
-                    d_result = (double)0x7FFFFFFE;
-                sim_mutex_unlock(&sim_timer_lock);
-                return ((int32_t)d_result) + 1;
-            }
-        sim_mutex_unlock(&sim_timer_lock);
     }
     if (uptr->a_next)
         return uptr->a_event_time + 1;
@@ -2976,34 +2887,19 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
         return result;
     }
 #if defined(SIM_ASYNCH_CLOCKS)
-    if (uptr->a_is_active == &_sim_wallclock_is_active) {
-        SIM_UNIT_EVENT *tptr;
+    {
+        SIM_UNIT_EVENT tptr;
 
-        sim_mutex_lock(&sim_timer_lock);
-        if (uptr->timer_event == sim_wallclock_entry) {
-            result = uptr->timer_event->due_gtime - sim_gtime();
+        if (sim_wallclock_find(uptr, &tptr)) {
+            result = tptr.due_gtime - sim_gtime();
             if (result < 0.0)
                 result = 0.0;
-            sim_mutex_unlock(&sim_timer_lock);
-            result = uptr->timer_event->usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec())) + 1;
+            result = tptr.usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec())) + 1;
             sim_debug(DBG_QUE, &sim_timer_dev,
-                      "sim_timer_activate_time_usecs(%s) wallclock_entry - %.0f usecs, inst_per_sec=%.0f\n",
-                      sim_uname(uptr), result, sim_timer_inst_per_sec());
+                      "sim_timer_activate_time_usecs(%s) wallclock - %.0f usecs, inst_per_sec=%.0f\n", sim_uname(uptr),
+                      result, sim_timer_inst_per_sec());
             return result;
         }
-        for (tptr = sim_wallclock_queue; tptr != NULL; tptr = tptr->next)
-            if (uptr->timer_event == tptr) {
-                result = tptr->due_gtime - sim_gtime();
-                if (result < 0.0)
-                    result = 0.0;
-                sim_mutex_unlock(&sim_timer_lock);
-                result = tptr->usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec())) + 1;
-                sim_debug(DBG_QUE, &sim_timer_dev,
-                          "sim_timer_activate_time_usecs(%s) wallclock - %.0f usecs, inst_per_sec=%.0f\n",
-                          sim_uname(uptr), result, sim_timer_inst_per_sec());
-                return result;
-            }
-        sim_mutex_unlock(&sim_timer_lock);
     }
     if (uptr->a_next) {
         result = uptr->usecs_remaining + (1000000.0 * (uptr->a_event_time / sim_timer_inst_per_sec())) + 1;

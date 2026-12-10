@@ -380,10 +380,12 @@ struct DEVICE {
  *
  * Historical: The wallclock timer queue uses this structure instead of threading UNITs directly, which allows
  * UNIT::a_next to be dedicated exclusively to the async I/O queue without conflicts or unintentional overlaps.
+ *
+ * The events live by value in a min-heap (see simevents/sim_wallclock.h), ordered by due_time.
  */
 typedef struct sim_unit_event {
-    struct sim_unit_event *next; /* Queue linkage */
     UNIT *unit;                  /* backpointer to the UNIT */
+    uint64_t seq;                /* heap insertion order, breaks due_time ties */
     double due_time;             /* due time for timer event */
     double due_gtime;            /* due time (in instructions) */
     double usec_delay;           /* time delay for timer event */
@@ -445,8 +447,6 @@ struct UNIT {
     bool a_polling_now;          /* polling active flag */
     int32_t a_poll_waiter_count; /* count of polling threads */
                                  /* waiting for this unit */
-    /* Asynchronous Timer control */
-    SIM_UNIT_EVENT *timer_event; /* NULL or pointer to active timer event */
 #    endif
 };
 

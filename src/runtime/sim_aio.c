@@ -15,10 +15,6 @@ sim_cond_t sim_asynch_wake;
 /* Debugging output serializer mutex. */
 sim_mutex_t sim_debug_lock;
 
-sim_mutex_t sim_timer_lock;
-sim_cond_t sim_timer_wake;
-bool sim_timer_event_canceled;
-
 int32_t sim_tmxr_poll_count;
 sim_cond_t sim_tmxr_poll_cond;
 sim_mutex_t sim_tmxr_poll_lock;
@@ -52,9 +48,6 @@ t_stat aio_init()
             sim_mutex_recursive(&sim_asynch_lock);
             sim_cond_init(&sim_asynch_wake);
             sim_mutex_init(&sim_debug_lock);
-            sim_mutex_init(&sim_timer_lock);
-            sim_cond_init(&sim_timer_wake);
-            sim_timer_event_canceled = false;
             sim_tmxr_poll_count = 0;
             sim_cond_init(&sim_tmxr_poll_cond);
             sim_mutex_init(&sim_tmxr_poll_lock);
@@ -79,9 +72,6 @@ t_stat aio_cleanup()
             sim_mutex_destroy(&sim_asynch_lock);
             sim_cond_destroy(&sim_asynch_wake);
             sim_mutex_destroy(&sim_debug_lock);
-            sim_mutex_destroy(&sim_timer_lock);
-            sim_cond_destroy(&sim_timer_wake);
-            sim_timer_event_canceled = false;
             sim_tmxr_poll_count = 0;
             sim_cond_destroy(&sim_tmxr_poll_cond);
             sim_mutex_destroy(&sim_tmxr_poll_lock);
@@ -100,7 +90,6 @@ void aio_init_unit(UNIT *uptr)
 #if defined(SIM_ASYNCH_IO)
     sim_atomic_init(&uptr->a_is_queued);
     sim_atomic_put(&uptr->a_is_queued, (sim_atomic_type_t)false);
-    uptr->timer_event = NULL;
 #else
     (void)uptr;  /* Suppress unused parameter warning */
 #endif
