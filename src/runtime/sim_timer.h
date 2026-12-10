@@ -98,7 +98,6 @@ uint32_t sim_os_ms_sleep (uint_t msec);
 uint32_t sim_os_ms_sleep_init (void);
 void sim_start_timer_services (void);
 void sim_stop_timer_services (void);
-t_stat sim_timer_change_asynch (void);
 t_stat sim_timer_activate (UNIT *uptr, int32_t interval);
 t_stat sim_timer_activate_after (UNIT *uptr, double usec_delay);
 int32_t _sim_timer_activate_time (UNIT *uptr);
@@ -127,7 +126,6 @@ double sim_host_speed_factor (void);
 const char *sim_timer_format_hms(time_t when, char *buf, size_t size);
 
 extern bool sim_idle_enab;                          /* idle enabled flag */
-extern bool sim_asynch_timer;
 extern uint32_t sim_idle_rate_ms;                   /* minimum host sleep time */
 extern DEVICE sim_timer_dev;
 extern UNIT * volatile sim_clock_cosched_queue[SIM_NTIMERS+1];

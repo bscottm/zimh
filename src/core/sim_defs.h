@@ -435,9 +435,11 @@ struct UNIT {
     char *uname;                /* Unit name */
     DEVICE *dptr;               /* DEVICE linkage (backpointer) */
     uint32_t dctrl;             /* debug control */
+    /* Reports a pending event held outside the normal event queue (async
+     * disk/tape I/O, the wallclock queue). Present in every build. */
+    bool (*a_is_active)(UNIT *);
 #    ifdef SIM_ASYNCH_IO
     void (*a_check_completion)(UNIT *);
-    bool (*a_is_active)(UNIT *);
     UNIT *a_next; /* next asynch active */
     sim_atomic_value_t a_is_queued; /* atomic flag: unit is in async I/O queue */
     int32_t a_event_time;

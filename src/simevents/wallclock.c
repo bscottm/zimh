@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /*
- * Wallclock event queue, refactored from the SIM_ASYNCH_CLOCKS code that was
- * in sim_timer.c.
+ * Wallclock event queue, refactored from the asynchronous clock code that
+ * was in sim_timer.c. It is always in use: any delay longer than the host's
+ * minimum sleep interval waits here.
  *
  * A UNIT scheduled for a long, host-time delay is not converted to an
  * instruction count right away, because the execution rate drifts while the
@@ -33,8 +34,6 @@
 #include "simevents/sim_wallclock.h"
 #include "xalloc.h"
 
-#if defined(SIM_ASYNCH_CLOCKS)
-
 /* Microseconds per second. Double. */
 static const double USEC_PER_SEC_d = 1000000.0;
 
@@ -56,6 +55,23 @@ static UNIT sim_wallclock_unit;
 DEVICE sim_wallclock_dev = {"INT-WALLCLOCK", &sim_wallclock_unit, NULL, NULL, 1, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL,
                             NULL,            NULL,                NULL, DEV_NOSAVE};
 
+/* Delays up to this long are converted to an instruction count at once.
+ * The wallclock queue delivers an event by host time, so the number of
+ * instructions that execute before it fires varies from run to run. Device
+ * clocks that tick at 10-60 Hz are instruction-counted by their guest
+ * software (diagnostics measure them), so they must stay on the direct path;
+ * only waits long enough to be wall-clock waits belong here. */
+double sim_wallclock_min_usec = SIM_WALLCLOCK_MIN_USEC_DEFAULT;
+
+/* Shortest delay, in microseconds, that waits in the wallclock queue: the
+ * larger of sim_wallclock_min_usec and the host's minimum sleep interval. */
+static double wallclock_min_usec(void)
+{
+    double sleep_usec = sim_idle_rate_ms * 1000.0;
+
+    return (sleep_usec > sim_wallclock_min_usec) ? sleep_usec : sim_wallclock_min_usec;
+}
+
 /* Half the host's minimum sleep interval, in seconds. Events this close to
  * being due are activated early and the last fraction of the wait is
  * finished by counting instructions. */
@@ -64,13 +80,66 @@ static double lookahead_secs(void)
     return ((double)sim_idle_rate_ms) * 0.0005;
 }
 
+/* The poll UNIT waits a number of instructions, so it needs the rate at which
+ * this simulator is executing them *right now*. The calibrated rate is not
+ * reliable for that: before calibration it is an estimate, and in
+ * asynchronous mode calibration assumes ticks arrive on time, so a late poll
+ * inflates the very rate that made it late. A rate that is too high makes the
+ * poll fire late (the ROM self-test of a MicroVAX ran at 1/40th of its
+ * estimated rate and took two minutes). A rate that is too low only makes it
+ * fire early, find nothing due, and re-arm.
+ *
+ * So the rate is measured between polls from instruction time and host time,
+ * and the calibrated rate is used only when it is the lower of the two. Until a
+ * measurement exists the poll runs every UNMEASURED_POLL_INSTR instructions. */
+#define UNMEASURED_POLL_INSTR 1000.0
+#define MIN_SAMPLE_SECS 0.0005 /* shorter windows are too noisy to trust */
+
+static double sample_time;  /* Host time of the last rate sample; 0 = none */
+static double sample_gtime; /* Instruction time of the last rate sample */
+static double measured_rate; /* Instructions/sec between samples; 0 = unknown */
+
+/* Take a rate sample if enough host time has passed since the last one. */
+static void update_rate(double now)
+{
+    double gtime = sim_gtime();
+
+    if (sample_time == 0.0) {
+        sample_time = now;
+        sample_gtime = gtime;
+    } else if (now - sample_time >= MIN_SAMPLE_SECS) {
+        measured_rate = (gtime - sample_gtime) / (now - sample_time);
+        sample_time = now;
+        sample_gtime = gtime;
+    }
+}
+
+/* Forget the measured rate: instruction time stops while the simulator is not
+ * running, so an old sample would read as a rate of nearly zero. */
+static void reset_rate(void)
+{
+    sample_time = 0.0;
+    sample_gtime = 0.0;
+    measured_rate = 0.0;
+}
+
+/* Instructions per second to time the poll UNIT with. */
+static double poll_rate(void)
+{
+    double calibrated = sim_timer_inst_per_sec();
+
+    if (measured_rate > 0.0 && (measured_rate < calibrated || calibrated <= 0.0))
+        return measured_rate;
+    return calibrated;
+}
+
 /* Instructions that will execute between `now` and `due_time` (both in host
  * seconds) at the current execution rate. Zero if `due_time` has passed. */
 static double instructions_until(double due_time, double now)
 {
     double secs = due_time - now;
 
-    return (secs > 0.0) ? secs * sim_timer_inst_per_sec() : 0.0;
+    return (secs > 0.0) ? secs * poll_rate() : 0.0;
 }
 
 /* Clamp an instruction count into the range a UNIT can be activated with. */
@@ -158,9 +227,14 @@ static void arm_poll(void)
         return;
     }
 
-    inst_delay_d = ceil(instructions_until(root->due_time - lookahead_secs(), sim_timenow_double()));
+    double now = sim_timenow_double();
+
+    update_rate(now);
+    inst_delay_d = ceil(instructions_until(root->due_time - lookahead_secs(), now));
     if (inst_delay_d < 1.0)
         inst_delay_d = 1.0;
+    if (measured_rate <= 0.0 && inst_delay_d > UNMEASURED_POLL_INSTR)
+        inst_delay_d = UNMEASURED_POLL_INSTR;
     sim_activate_abs(&sim_wallclock_unit, clamp_inst_delay(inst_delay_d));
 }
 
@@ -188,6 +262,8 @@ static t_stat wallclock_poll_svc(UNIT *uptr)
     SIM_UNIT_EVENT ev;
 
     (void)uptr;
+
+    update_rate(now);
 
     for (;;) {
         const SIM_UNIT_EVENT *root = sim_pending_event(wallclock_heap);
@@ -228,25 +304,22 @@ static bool wallclock_is_active(UNIT *uptr)
     return wallclock_heap != NULL && sim_event_find(wallclock_heap, timer_unit_for(uptr), &ev);
 }
 
-#endif /* defined(SIM_ASYNCH_CLOCKS) */
-
 void sim_wallclock_init(void)
 {
-#if defined(SIM_ASYNCH_CLOCKS)
     sim_dispose_event_heap(wallclock_heap);
     wallclock_heap = NULL;
+    reset_rate();
     memset(&sim_wallclock_unit, 0, sizeof(sim_wallclock_unit));
     sim_wallclock_unit.action = &wallclock_poll_svc;
     sim_wallclock_unit.flags = UNIT_IDLE;
-#endif
 }
 
 void sim_wallclock_shutdown(void)
 {
-#if defined(SIM_ASYNCH_CLOCKS)
     SIM_UNIT_EVENT ev;
 
     sim_cancel(&sim_wallclock_unit);
+    reset_rate();
 
     /* Any wallclock queued events are now migrated to the normal event queue */
     while (wallclock_heap != NULL && sim_pop_event(wallclock_heap, &ev) != NULL) {
@@ -264,26 +337,15 @@ void sim_wallclock_shutdown(void)
             inst_delay = 1;              /* Minimum non-zero delay is 1 instruction */
         _sim_activate(uptr, inst_delay); /* queue it now */
     }
-#endif
 }
 
 bool sim_wallclock_find(const UNIT *uptr, SIM_UNIT_EVENT *ev)
 {
-#if defined(SIM_ASYNCH_CLOCKS)
     return wallclock_heap != NULL && sim_event_find(wallclock_heap, uptr, ev);
-#else
-    (void)uptr;
-    (void)ev;
-    return false;
-#endif
 }
 
 void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr)
 {
-    if (!sim_asynch_timer)
-        return;
-
-#if defined(SIM_ASYNCH_CLOCKS)
     size_t count = (wallclock_heap != NULL) ? sim_event_count(wallclock_heap) : 0;
 
     if (count == 0) {
@@ -312,16 +374,11 @@ void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr)
                 sim_timer_format_hms((time_t)due.tv_sec, time_buf, sizeof(time_buf)), (int)(due.tv_nsec / 1000));
     }
     free(events);
-#else
-    (void)dptr;
-    (void)uptr;
-#endif /* SIM_ASYNCH_CLOCKS */
 }
 
 bool sim_wallclock_schedule(UNIT *uptr, double usec_delay, t_stat *stat)
 {
-#if defined(SIM_ASYNCH_CLOCKS)
-    if (sim_asynch_timer && usec_delay > sim_idle_rate_ms * 1000.0) {
+    if (usec_delay > wallclock_min_usec()) {
         double d_now = sim_timenow_double();
         double secs = usec_delay / USEC_PER_SEC_d;
         SIM_UNIT_EVENT ev = {0};
@@ -345,10 +402,5 @@ bool sim_wallclock_schedule(UNIT *uptr, double usec_delay, t_stat *stat)
         *stat = SCPE_OK;
         return true;
     }
-#else
-    (void)uptr;
-    (void)usec_delay;
-    (void)stat;
-#endif
     return false;
 }

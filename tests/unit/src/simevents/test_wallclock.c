@@ -4,11 +4,8 @@
 /*
  * Unit tests for the wallclock event queue (src/simevents/wallclock.c).
  *
- * This file builds two ways. Linked against the asynchronous-clock core
- * library (SIM_ASYNCH_CLOCKS) it exercises the real queue: scheduling,
- * cancelling, the poll UNIT, shutdown migration and SHOW output. Linked
- * against the plain core library it checks that the queue degrades to
- * harmless stubs.
+ * It exercises the real queue: scheduling, cancelling, the poll UNIT,
+ * shutdown migration and SHOW output.
  *
  * Host time is scripted through the sim_time hooks and the execution rate is
  * fixed at 10000 instructions/second by a calibrated 100Hz clock, so every
@@ -41,8 +38,6 @@
 #define BASE_MSEC 1024000u /* 1024.0 s: exactly representable as a double */
 #define BASE_SECS 1024.0
 #define INST_PER_SEC 10000.0
-
-#if defined(SIM_ASYNCH_CLOCKS)
 
 struct wallclock_fixture {
     DEVICE clock_device;
@@ -99,10 +94,37 @@ static t_stat clock_svc(UNIT *uptr)
     return SCPE_OK;
 }
 
-/* Move scripted host time forward. */
+/* Move scripted host time forward, with the instructions a simulator running
+ * at INST_PER_SEC would execute meanwhile. Those instructions are banked in
+ * the simulation time and the countdown is left exactly expired (not negative,
+ * which would send sim_process_event down its catch-up path), so the next
+ * sim_process_event() runs whatever has come due. */
 static void advance_host_msec(uint64_t msec)
 {
     host_msec += msec;
+    sim_interval = sim_interval - (int32_t)(msec * (uint64_t)(INST_PER_SEC / 1000.0));
+    (void)sim_gtime();
+    sim_interval = 0;
+    if (sim_clock_queue != QUEUE_LIST_END)
+        sim_clock_queue->time = 0;
+}
+
+/* Give the poll timing a measured rate of INST_PER_SEC: arm the poll, run
+ * 1ms of host time and 10 instructions, and arm it again. Everything is then
+ * cancelled and host time is back at BASE_MSEC. */
+static void measure_execution_rate(void)
+{
+    UNIT *later = &fixture->target_units[NUM_TARGET_UNITS - 1];
+    UNIT *sooner = &fixture->target_units[NUM_TARGET_UNITS - 2];
+    t_stat stat;
+
+    host_msec = BASE_MSEC - 1;
+    assert_true(sim_wallclock_schedule(later, 9000000.0, &stat));
+    host_msec = BASE_MSEC;
+    sim_interval = sim_interval - 10;
+    assert_true(sim_wallclock_schedule(sooner, 8000000.0, &stat));
+    assert_int_equal(sim_cancel(sooner), SCPE_OK);
+    assert_int_equal(sim_cancel(later), SCPE_OK);
 }
 
 /* Build a calibrated 100Hz clock plus a 40-unit target device, with host time
@@ -149,9 +171,10 @@ static int setup_wallclock_fixture(void **state)
 
     assert_int_equal(sim_rtcn_init_unit_ticks(&fixture->clock_unit, 100, 0, 100), 100);
     sim_is_running = true;
-    sim_asynch_timer = true;
     sim_idle_rate_ms = 10;
+    sim_wallclock_min_usec = SIM_WALLCLOCK_MIN_USEC_DEFAULT;
     assert_float_equal(sim_timer_inst_per_sec(), INST_PER_SEC, 0.001);
+    measure_execution_rate();
     return 0;
 }
 
@@ -164,7 +187,6 @@ static int teardown_wallclock_fixture(void **state)
     while (sim_clock_queue != QUEUE_LIST_END)
         sim_cancel(sim_clock_queue);
     sim_register_clock_unit_tmr(NULL, 0);
-    sim_asynch_timer = false;
     sim_is_running = false;
     sim_time_reset_test_hooks();
     simh_test_reset_simulator_state();
@@ -214,22 +236,6 @@ static char *show_wallclock_queue(void)
     return text;
 }
 
-/* With asynchronous clocks switched off the queue declines every request. */
-static void test_schedule_declines_when_async_timer_off(void **state)
-{
-    UNIT *uptr = &fixture->target_units[0];
-    t_stat stat = SCPE_IERR;
-    SIM_UNIT_EVENT ev;
-
-    (void)state;
-
-    sim_asynch_timer = false;
-    assert_false(sim_wallclock_schedule(uptr, 500000.0, &stat));
-    assert_int_equal(stat, SCPE_IERR); /* untouched */
-    assert_false(sim_wallclock_find(uptr, &ev));
-    assert_false(sim_is_active(uptr));
-}
-
 /* Delays no longer than one host sleep interval are not worth queueing. */
 static void test_schedule_declines_short_delay(void **state)
 {
@@ -240,6 +246,8 @@ static void test_schedule_declines_short_delay(void **state)
 
     assert_false(sim_wallclock_schedule(uptr, 10000.0, &stat));
     assert_false(sim_wallclock_schedule(uptr, 5.0, &stat));
+    assert_false(sim_wallclock_schedule(uptr, SIM_WALLCLOCK_MIN_USEC_DEFAULT,
+                                        &stat)); /* exactly the floor */
     assert_int_equal(stat, SCPE_IERR);
     assert_false(sim_is_active(poll_unit()));
 }
@@ -379,7 +387,6 @@ static void test_poll_fires_due_event(void **state)
     schedule_ok(uptr, 500000.0);
     advance_host_msec(500);
 
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 1);
@@ -401,7 +408,6 @@ static void test_poll_activates_nearly_due_event_with_remainder(void **state)
     schedule_ok(uptr, 500000.0);
     advance_host_msec(498); /* 2ms early, inside the 5ms lookahead */
 
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 0);                   /* not serviced yet... */
@@ -421,13 +427,78 @@ static void test_poll_rearms_when_nothing_due(void **state)
     schedule_ok(uptr, 500000.0);
     advance_host_msec(400); /* 0.1s remaining */
 
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 0);
     assert_true(sim_wallclock_find(uptr, &ev));
     assert_true(sim_is_active(poll_unit()));
     assert_int_in_range(sim_activate_time(poll_unit()), 949, 953); /* 0.095s */
+}
+
+/* Before the execution rate has been measured, the poll runs often rather
+ * than trusting the calibrated rate. */
+static void test_unmeasured_rate_polls_every_thousand_instructions(void **state)
+{
+    (void)state;
+
+    sim_wallclock_shutdown(); /* forgets the measured rate */
+    schedule_ok(&fixture->target_units[5], 500000.0);
+
+    assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
+}
+
+/* If instructions did not execute while host time passed, there is no usable
+ * rate and the poll runs often. */
+static void test_no_instructions_executed_leaves_rate_unmeasured(void **state)
+{
+    (void)state;
+
+    host_msec += 1; /* time passes, nothing executes */
+    schedule_ok(&fixture->target_units[5], 8000000.0);
+
+    assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
+}
+
+/* A calibrated rate far above what the simulator is really achieving (as
+ * before calibration) must not make the poll late: the measured rate wins,
+ * and the event is activated with instructions counted at that rate too. */
+static void test_measured_rate_overrides_overestimated_calibration(void **state)
+{
+    (void)state;
+
+    rtcs[0].currd *= 100; /* calibration claims 1,000,000 inst/s */
+    assert_float_equal(sim_timer_inst_per_sec(), 100.0 * INST_PER_SEC, 0.001);
+
+    schedule_ok(&fixture->target_units[5], 500000.0);
+    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+
+    advance_host_msec(498); /* 2ms early, inside the 5ms lookahead */
+    assert_int_equal(sim_process_event(), SCPE_OK);
+    assert_int_in_range(sim_activate_time(&fixture->target_units[5]), 19, 23);
+}
+
+/* When calibration says the simulator is slower than measured, the lower
+ * rate is used: an early poll costs little, a late one costs ticks. */
+static void test_lower_calibrated_rate_is_used(void **state)
+{
+    (void)state;
+
+    rtcs[0].currd /= 2; /* calibration claims 5,000 inst/s */
+    schedule_ok(&fixture->target_units[5], 500000.0);
+
+    assert_int_in_range(sim_activate_time(poll_unit()), 2474, 2478);
+}
+
+/* With no calibrated rate at all, the measured rate is used. */
+static void test_measured_rate_used_without_calibration(void **state)
+{
+    (void)state;
+
+    rtcs[0].currd = 0;
+    assert_float_equal(sim_timer_inst_per_sec(), 0.0, 0.001);
+    schedule_ok(&fixture->target_units[5], 500000.0);
+
+    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
 }
 
 /* Several due events fire in due-time order, whatever order they were
@@ -444,7 +515,6 @@ static void test_poll_fires_events_in_due_order(void **state)
     schedule_ok(&fixture->target_units[3], 9000000.0); /* far in the future */
     advance_host_msec(700);
 
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 3);
@@ -465,7 +535,6 @@ static void test_equal_due_times_fire_in_schedule_order(void **state)
     schedule_ok(&fixture->target_units[7], 500000.0);
     advance_host_msec(500);
 
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 3);
@@ -489,7 +558,6 @@ static void test_heap_grows_beyond_initial_capacity(void **state)
     }
 
     advance_host_msec(600);
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
     assert_int_equal(service_calls, NUM_TARGET_UNITS);
     for (size_t i = 0; i < NUM_TARGET_UNITS; i++)
@@ -600,7 +668,8 @@ static void test_shutdown_keeps_minimum_delay(void **state)
 
     (void)state;
 
-    sim_idle_rate_ms = 0;    /* queue even very short delays */
+    sim_idle_rate_ms = 0;        /* queue even very short delays */
+    sim_wallclock_min_usec = 0.0;
     schedule_ok(uptr, 50.0); /* 0.5 instruction */
     sim_wallclock_shutdown();
 
@@ -617,6 +686,7 @@ static void test_shutdown_activates_overdue_event_immediately(void **state)
     (void)state;
 
     sim_idle_rate_ms = 0;
+    sim_wallclock_min_usec = 0.0;
     schedule_ok(uptr, 20000.0);         /* due 200 instructions from now */
     sim_interval = sim_interval - 2000; /* ...but 2000 have executed */
     assert_true(sim_gtime() - before >= 2000.0);
@@ -731,7 +801,6 @@ static void test_debug_logging_describes_queue_activity(void **state)
     assert_int_equal(sim_cancel(cancelled), SCPE_OK);
     schedule_ok(fired, 500000.0);
     advance_host_msec(500);
-    sim_interval = 0;
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     sim_deb = saved_deb;
@@ -746,25 +815,11 @@ static void test_debug_logging_describes_queue_activity(void **state)
     free(text);
 }
 
-/* SHOW QUEUE prints nothing when asynchronous clocks are off. */
-static void test_show_silent_when_async_timer_off(void **state)
-{
-    char *text;
-
-    (void)state;
-
-    sim_asynch_timer = false;
-    text = show_wallclock_queue();
-    assert_string_equal(text, "");
-    free(text);
-}
-
 int main(void)
 {
     const struct CMUnitTest tests[] = {
 #    define WALLCLOCK_TEST(name)                                                                                       \
         cmocka_unit_test_setup_teardown(name, setup_wallclock_fixture, teardown_wallclock_fixture)
-        WALLCLOCK_TEST(test_schedule_declines_when_async_timer_off),
         WALLCLOCK_TEST(test_schedule_declines_short_delay),
         WALLCLOCK_TEST(test_schedule_queues_long_delay),
         WALLCLOCK_TEST(test_cancel_removes_only_event),
@@ -775,6 +830,11 @@ int main(void)
         WALLCLOCK_TEST(test_poll_fires_due_event),
         WALLCLOCK_TEST(test_poll_activates_nearly_due_event_with_remainder),
         WALLCLOCK_TEST(test_poll_rearms_when_nothing_due),
+        WALLCLOCK_TEST(test_unmeasured_rate_polls_every_thousand_instructions),
+        WALLCLOCK_TEST(test_no_instructions_executed_leaves_rate_unmeasured),
+        WALLCLOCK_TEST(test_measured_rate_overrides_overestimated_calibration),
+        WALLCLOCK_TEST(test_lower_calibrated_rate_is_used),
+        WALLCLOCK_TEST(test_measured_rate_used_without_calibration),
         WALLCLOCK_TEST(test_poll_fires_events_in_due_order),
         WALLCLOCK_TEST(test_equal_due_times_fire_in_schedule_order),
         WALLCLOCK_TEST(test_heap_grows_beyond_initial_capacity),
@@ -790,7 +850,6 @@ int main(void)
         WALLCLOCK_TEST(test_show_reports_empty_queue),
         WALLCLOCK_TEST(test_show_lists_events_in_due_order),
         WALLCLOCK_TEST(test_debug_logging_describes_queue_activity),
-        WALLCLOCK_TEST(test_show_silent_when_async_timer_off),
 #    undef WALLCLOCK_TEST
     };
     int failures;
@@ -800,47 +859,3 @@ int main(void)
     aio_cleanup();
     return failures;
 }
-
-#else  /* !defined(SIM_ASYNCH_CLOCKS) */
-
-/* Without asynchronous clocks the wallclock queue declines everything and
- * every other entry point is a harmless no-op. */
-static void test_stubs_decline_and_do_nothing(void **state)
-{
-    UNIT uptr = {0};
-    t_stat stat = SCPE_IERR;
-    SIM_UNIT_EVENT ev;
-    FILE *stream = sim_tmpfile();
-    char *text = NULL;
-    size_t size = 0;
-
-    (void)state;
-
-    assert_non_null(stream);
-    assert_false(sim_wallclock_schedule(&uptr, 500000.0, &stat));
-    assert_int_equal(stat, SCPE_IERR);
-    assert_false(sim_wallclock_find(&uptr, &ev));
-    sim_wallclock_init();
-    sim_wallclock_shutdown();
-
-    sim_asynch_timer = true; /* even if requested, there is nothing to show */
-    sim_show_wallclock_queue(stream, NULL, NULL);
-    sim_asynch_timer = false;
-    assert_int_equal(fflush(stream), 0);
-    rewind(stream);
-    assert_int_equal(simh_test_read_stream(stream, &text, &size), 0);
-    assert_string_equal(text, "");
-    free(text);
-    fclose(stream);
-}
-
-int main(void)
-{
-    const struct CMUnitTest tests[] = {
-        cmocka_unit_test(test_stubs_decline_and_do_nothing),
-    };
-
-    return cmocka_run_group_tests(tests, NULL, NULL);
-}
-
-#endif /* defined(SIM_ASYNCH_CLOCKS) */

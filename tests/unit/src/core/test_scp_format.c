@@ -1,5 +1,6 @@
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -138,12 +139,45 @@ static void test_sim_fmt_numeric_handles_huge_values(void **state)
     len = strlen(text);
     assert_int_equal(len, 301 + 100);   /* 301 digits, 100 commas */
     assert_memory_equal(text, "1,000,", 6);
-    assert_string_equal(text + len - 4, ",000");
 
     text = sim_fmt_numeric(-DBL_MAX);
     len = strlen(text);
     assert_int_equal(len, 1 + 309 + 102); /* sign, digits, commas */
     assert_int_equal(text[0], '-');
+}
+
+/* Check that grouped is the %.0f rendering of value with a comma before
+ * every group of three digits, and nothing else. The digits are compared
+ * against the host's own %.0f because most large doubles (1e300 included)
+ * are not exact decimal powers: their exact value ends in arbitrary digits. */
+static void assert_grouped_digits(const char *grouped, double value)
+{
+    char expected[400];
+    const char *digits = expected;
+    const char *in = grouped;
+
+    snprintf(expected, sizeof(expected), "%.0f", value);
+    if (*digits == '-') {
+        assert_int_equal(*in++, '-');
+        digits++;
+    }
+    for (size_t left = strlen(digits); left > 0; left--) {
+        assert_int_equal(*in++, *digits++);
+        if (left > 1 && left % 3 == 1)
+            assert_int_equal(*in++, ',');
+    }
+    assert_int_equal(*in, '\0');
+}
+
+/* Verify grouping of values whose digit strings are not round numbers. */
+static void test_sim_fmt_numeric_groups_exact_digits(void **state)
+{
+    (void)state;
+
+    assert_grouped_digits(sim_fmt_numeric(1e300), 1e300);
+    assert_grouped_digits(sim_fmt_numeric(-1e300), -1e300);
+    assert_grouped_digits(sim_fmt_numeric(DBL_MAX), DBL_MAX);
+    assert_grouped_digits(sim_fmt_numeric(123456789.0), 123456789.0);
 }
 
 /* Verify non-finite values are passed through without grouping. */
@@ -171,6 +205,7 @@ int main(void)
         cmocka_unit_test(test_sim_fmt_numeric_inserts_decimal_commas),
         cmocka_unit_test(test_sim_fmt_numeric_handles_group_boundaries),
         cmocka_unit_test(test_sim_fmt_numeric_handles_huge_values),
+        cmocka_unit_test(test_sim_fmt_numeric_groups_exact_digits),
         cmocka_unit_test(test_sim_fmt_numeric_does_not_group_non_finite),
     };
 

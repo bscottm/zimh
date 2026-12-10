@@ -1283,10 +1283,8 @@ static const char simh_help1[] =
       " exclusive.\n"
 #define HLP_SET_CLOCK "*Commands SET Clock"
       "3Clock\n"
-#if defined (SIM_ASYNCH_CLOCKS)
-      "+SET CLOCK asynch            enable asynchronous clocks\n"
-      "+SET CLOCK noasynch          disable asynchronous clocks\n"
-#endif
+      "+SET CLOCK asynch            deprecated, no effect\n"
+      "+SET CLOCK noasynch          deprecated, no effect\n"
       "+SET CLOCK nocatchup         disable catchup clock ticks\n"
       "+SET CLOCK catchup           enable catchup clock ticks\n"
       "+SET CLOCK calib=n%%          specify idle calibration skip %%\n"
@@ -4320,7 +4318,6 @@ if (status != SCPE_OK) {
     (void)tmxr_change_async ();
     return status;
     }
-sim_timer_change_asynch ();
 {
     uint32_t i, j;
     DEVICE *dptr;
@@ -4367,9 +4364,6 @@ if (cptr && (*cptr != 0))
 fprintf (st, "Asynchronous I/O is %sabled, %s\n", (sim_asynch_enabled) ? "en" : "dis", AIO_QUEUE_MODE);
 #if defined(SIM_ASYNCH_MUX)
 fprintf (st, "Asynchronous Multiplexer support is available\n");
-#endif
-#if defined(SIM_ASYNCH_CLOCKS)
-fprintf (st, "Asynchronous Clock is %sabled\n", (sim_asynch_timer) ? "en" : "dis");
 #endif
 #else
 fprintf (st, "Asynchronous I/O is not available in this simulator\n");
@@ -5200,9 +5194,7 @@ if (flag) {
 #if defined (SIM_ASYNCH_MUX)
     fprintf (st, "\n        Asynchronous Multiplexer support");
 #endif
-#if defined (SIM_ASYNCH_CLOCKS)
-    fprintf (st, "\n        Asynchronous Clock support");
-#endif
+    fprintf (st, "\n        Wall clock event queue");
 #if defined (SIM_FRONTPANEL_VERSION)
     fprintf (st, "\n        FrontPanel API Version %d", SIM_FRONTPANEL_VERSION);
 #endif
