@@ -376,12 +376,9 @@ struct DEVICE {
 
 /* Unit event structure
  *
- * Events posted by asynchronous I/O. These events are used in two ways.
- *
- * Historical: The wallclock timer queue uses this structure instead of threading UNITs directly, which allows
- * UNIT::a_next to be dedicated exclusively to the async I/O queue without conflicts or unintentional overlaps.
- *
- * The events live by value in a min-heap (see simevents/sim_wallclock.h), ordered by due_time.
+ * A pending UNIT event. The instruction-count queue and the wallclock queue
+ * keep these by value in min-heaps (see simevents/sim_wallclock.h), ordered by
+ * due_time, instead of threading UNITs together.
  */
 typedef struct sim_unit_event {
     UNIT *unit;                  /* backpointer to the UNIT */
@@ -431,6 +428,12 @@ struct UNIT {
     size_t recsize;             /* Tape specific info */
     t_addr tape_eom;            /* Tape specific info */
     bool (*cancel)(UNIT *);
+    /* True while the UNIT is on the instruction event queue. Only the queue
+     * (simevents/event_queue.c) sets and clears it. It is a field of its own,
+     * not a bit of dynflags, because devices keep their own state in dynflags
+     * (tape density, format, ...) and one of them already writes bits it does
+     * not own. */
+    bool event_queued;
     double usecs_remaining;     /* time balance for long delays */
     char *uname;                /* Unit name */
     DEVICE *dptr;               /* DEVICE linkage (backpointer) */
@@ -440,10 +443,6 @@ struct UNIT {
     bool (*a_is_active)(UNIT *);
 #    ifdef SIM_ASYNCH_IO
     void (*a_check_completion)(UNIT *);
-    UNIT *a_next; /* next asynch active */
-    sim_atomic_value_t a_is_queued; /* atomic flag: unit is in async I/O queue */
-    int32_t a_event_time;
-    ACTIVATE_API a_activate_call;
     /* Asynchronous Polling control */
     /* These fields should only be referenced when holding the sim_tmxr_poll_lock */
     bool a_polling_now;          /* polling active flag */

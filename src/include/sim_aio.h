@@ -6,6 +6,7 @@
 #if !defined(SIM_AIO_H)
 #    define SIM_AIO_H
 
+#    include <stddef.h>
 #    include <stdint.h>
 #    include <stdbool.h>
 
@@ -18,7 +19,6 @@ typedef t_stat (*ACTIVATE_API)(UNIT *unit, int32_t interval);
 
 #    if defined(SIM_ASYNCH_IO)
 #        include "sim_atomic.h"
-#        include "sim_atomic_ptr.h"
 #        include "sim_threads.h"
 
 extern sim_mutex_t sim_asynch_lock;
@@ -28,8 +28,6 @@ extern int32_t sim_tmxr_poll_count;
 extern sim_cond_t sim_tmxr_poll_cond;
 extern sim_mutex_t sim_tmxr_poll_lock;
 extern sim_thread_t sim_asynch_main_threadid;
-/* Pending UNIT AIO "events", atomic UNIT pointer. */
-extern sim_atomic_ptr_t sim_asynch_queue;
 /* Atomic masquerading as a bool. */
 extern sim_atomic_value_t sim_idle_wait;
 /* Pending countdown to periodic pending event check. */
@@ -55,7 +53,8 @@ extern int32_t sim_asynch_inst_latency;
 
 #        if defined(SIM_ASYNCH_MUX)
 #            define AIO_CANCEL(uptr)                                                                                   \
-                if (((uptr)->dynflags & UNIT_TM_POLL) && !((uptr)->next) && !((uptr)->a_next)) {                       \
+                if (((uptr)->dynflags & UNIT_TM_POLL) && !((uptr)->next) &&                                            \
+                    !((uptr)->event_queued) && !sim_aio_posted_time((uptr), NULL)) {                   \
                     (uptr)->a_polling_now = false;                                                                     \
                     sim_tmxr_poll_count -= (uptr)->a_poll_waiter_count;                                                \
                     (uptr)->a_poll_waiter_count = 0;                                                                   \
@@ -86,10 +85,7 @@ extern int32_t sim_asynch_inst_latency;
             }                                                                                                          \
             while (0)
 
-#            define AIO_QUEUE_MODE "Lock-free Asynchronous I/O mode"
-
-/* AIO queue sanity check. */
-void aio_queue_check(sim_atomic_ptr_t *queue, sim_mutex_t *lock);
+#            define AIO_QUEUE_MODE "Asynchronous I/O mode"
 
 #    else /* !SIM_ASYNCH_IO */
 #        define AIO_QUEUE_MODE "Direct I/O mode"
@@ -104,19 +100,39 @@ t_stat aio_init();
 /* AIO cleanup. Can be called when SIM_ASYNCH_IO isn't defined */
 t_stat aio_cleanup();
 
-/* Initialize AIO fields in a UNIT structure. Should be called during device reset. */
-void aio_init_unit(UNIT *uptr);
-
 /* Ensure that AIO processing takes place solely within the simulator's thread context, calling `abort`
  * and terminating if not in the simulator's thread. */
 void aio_in_main_thread(UNIT *unit);
 
-/* Remove pending UNIT events from the sim_asynch_queue, call the UNIT's activation function to
- * process the event. Processes all pending events */
+/* Cross-thread activation.
+ *
+ * Only the simulator's main thread may touch the event queues. Another thread
+ * (a network reader, a disk worker) that wants a UNIT activated posts the
+ * request instead, and the main thread carries it out at its next check.
+ * Posts wait, in the order they were made, in a small queue of by-value
+ * records guarded by a mutex. The main thread tests a lock-free count first,
+ * so checking an empty queue costs one atomic load.
+ *
+ * A UNIT has at most one post waiting. Posting it again keeps the first
+ * delay and makes the activation absolute (as sim_activate_abs). */
+
+/* Carry out the posts that are waiting when called: take each off the queue,
+ * call its activation function, then the UNIT's completion check. A UNIT
+ * posted again meanwhile waits for the next call. Returns the number carried
+ * out. Safe to call re-entrantly, as an activation function may cancel. */
 int sim_aio_update_queue(void);
 
-/* Enqueue a new UNIT event onto sim_asynch_queue. */
+/* Post an activation of `uptr` by `caller` after `event_time` instructions.
+ * Callable from any thread. */
 void sim_aio_activate (ACTIVATE_API caller, UNIT *uptr, int32_t event_time);
+
+/* Is a post for `uptr` waiting? If so, and `event_time` is not NULL, it
+ * receives the delay posted. */
+bool sim_aio_posted_time(const UNIT *uptr, int32_t *event_time);
+
+/* Copy up to `max` waiting posts, oldest first, to `units` and `event_times`
+ * and return how many were copied. For SHOW QUEUE. */
+size_t sim_aio_pending_events(UNIT **units, int32_t *event_times, size_t max);
 
 /* Simulator thread predicate. */
 static inline bool aio_main_thread()

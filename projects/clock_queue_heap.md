@@ -83,8 +83,10 @@ the heap at `sim_process_event` / `aio_check_event`. That is the point where
    or an idle burst ahead when the queue is empty). `update_sim_time()`,
    `sim_vm_time`, `noqueue_time`, the sentinel and the two simulators' list
    walks are gone. See "Exact time" below for what changed for guests.
-4. Add the unit-to-slot index and make cancel O(log n). Fold AIO events in,
-   which lets `UNIT::a_next` and the lock-free two-phase stack go.
+4. **Done.** `UNIT::a_next`, `a_is_queued`, `a_event_time`, `a_activate_call`,
+   `sim_asynch_queue` and the lock-free two-phase stack are gone; see
+   "Asynchronous posts" below.
+5. Make cancel O(log n) if profiling asks for it.
 
 ## Exact time
 
@@ -126,6 +128,32 @@ the list's time drift, was wrong. A forced check claims the skipped
 instructions as executed and the list stays consistent with that. Only the
 late-check loss above was real.
 
+
+## Asynchronous posts
+
+Only the main thread may touch the event queues, because the countdown
+(`sim_interval`) is a plain variable the CPU decrements. A thread that wants a
+UNIT activated therefore *posts* the request, and the main thread carries it
+out at its next check. This used to be a lock-free stack threaded through
+`UNIT::a_next`, with an atomic flag per UNIT to stop a UNIT being pushed
+twice, and it delivered newest-first. It is now (`src/runtime/sim_aio.c`):
+
+- a FIFO of by-value records `{unit, activation function, delay}` under a
+  mutex, so nothing is stored in the UNIT and posts are carried out in the
+  order made;
+- an atomic count the main thread reads first, so checking an empty queue
+  still costs one atomic load and takes no lock;
+- the same one-post-per-UNIT rule: posting a UNIT that already has a post
+  waiting keeps the first delay and makes the activation absolute;
+- a drain that takes the posts present when it starts, one at a time, so a
+  UNIT stays pending until its own post is carried out, a UNIT posted again by
+  an activation waits for the next drain, and a nested drain (`sim_cancel`
+  drains) cannot repeat or lose a post.
+
+Posting cannot become a direct heap insert yet. A new earliest event has to
+change `sim_interval`, and another thread must not write it. That needs the
+burst API's capped countdown (`projects/sim_burst_api.md`, step 3); until
+then the second phase stays, and is just much simpler.
 ## Risks and open items
 
 - **Hot path.** `sim_interval` is still the only thing the CPU touches per
@@ -147,9 +175,7 @@ late-check loss above was real.
 - **`UNIT::time` of a queued UNIT** is now only the delay it was queued with,
   kept for display and for tests; it is no longer the distance to the
   previous event. Nothing in the tree reads it as such.
-- **`UNIT::next` of a queued UNIT** is set to `QUEUE_LIST_END` as a "queued"
-  marker so `sim_is_active` still works; it is not a link. Step 4 replaces it
-  with a proper flag or a heap-slot index.
+- **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is now only the link of the coscheduled-clock lists.
 - **Determinism.** The heap must never make instruction-timed events depend
   on host time. Host-time events stay in the wallclock heap, and only the
   poll UNIT crosses over (see `sim_wallclock_min_usec`).

@@ -5495,17 +5495,20 @@ t_stat show_queue(FILE *st, DEVICE *dnotused, UNIT *unotused, int32_t flag, cons
     sim_mfile = &buf;
     fprintf(st, "asynchronous pending event queue\n");
 
-    UNIT *volatile q;
+    UNIT *posted[SHOW_QUEUE_MAX];
+    int32_t posted_times[SHOW_QUEUE_MAX];
+    size_t posted_count = sim_aio_pending_events(posted, posted_times, SHOW_QUEUE_MAX);
 
-    if ((q = sim_atomic_ptr_get(&sim_asynch_queue)) != QUEUE_LIST_END) {
-        for (uptr = q; uptr != QUEUE_LIST_END; uptr = uptr->a_next) {
+    if (posted_count > 0) {
+        for (size_t pi = 0; pi < posted_count; pi++) {
+            uptr = posted[pi];
             if ((dptr = find_dev_from_unit(uptr)) != NULL) {
                 fprintf(st, "  %s", sim_dname(dptr));
                 if (dptr->numunits > 1)
                     fprintf(st, " unit %d", (int32_t)(uptr - dptr->units));
             } else
                 fprintf(st, "  Unknown");
-            fprintf(st, " event delay %d\n", uptr->a_event_time);
+            fprintf(st, " event delay %d\n", posted_times[pi]);
         }
     } else {
         fprintf(st, "  Empty\n");
@@ -6552,7 +6555,7 @@ return SCPE_OK;
 t_stat reset_all (uint32_t start)
 {
 DEVICE *dptr;
-uint32_t i, j;
+uint32_t i;
 t_stat reason;
 int32_t saved_sim_switches = sim_switches;
 
@@ -6566,9 +6569,6 @@ for (i = start; (dptr = sim_devices[i]) != NULL; i++) {
         tmxr_add_debug (dptr);          /* Add TMXR debug to MUX devices */
         sim_tape_add_debug (dptr);      /* Add TAPE debug to TAPE devices */
         fix_writelock_mtab (dptr);
-        /* Initialize AIO fields in all units during power-up reset */
-        for (j = 0; j < dptr->numunits; j++)
-            aio_init_unit(&dptr->units[j]);
         }
     if (dptr->reset != NULL) {
         reason = dptr->reset (dptr);
@@ -6580,11 +6580,6 @@ for (i = start; (dptr = sim_devices[i]) != NULL; i++) {
     }
 for (i = 0; sim_internal_device_count && (dptr = sim_internal_devices[i]); ++i) {
     sim_switches = saved_sim_switches;  /* restore initial switches */
-    if (sim_switches & SWMASK ('P')) {
-        /* Initialize AIO fields in all units during power-up reset */
-        for (j = 0; j < dptr->numunits; j++)
-            aio_init_unit(&dptr->units[j]);
-        }
     if (dptr->reset != NULL) {
         reason = dptr->reset (dptr);
         if (reason != SCPE_OK)
@@ -10262,7 +10257,7 @@ if (!sim_is_active (uptr))
 sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Canceling Event for %s\n", sim_uname(uptr));
 (void)sim_eventq_remove (uptr);
 uptr->usecs_remaining = 0;
-if (uptr->next) {
+if (uptr->event_queued) {
     sim_printf ("Cancel failed for %s\n", sim_uname(uptr));
     if (sim_deb)
         fclose(sim_deb);
@@ -10293,7 +10288,7 @@ bool sim_is_active(UNIT *uptr)
 {
     aio_in_main_thread(uptr);
     sim_aio_update_queue();
-    return (uptr->next != NULL || unit_has_aio_pending(uptr) || ((uptr->dynflags & UNIT_TMR_UNIT) && sim_timer_is_active(uptr)));
+    return (uptr->event_queued || uptr->next != NULL || unit_has_aio_pending(uptr) || ((uptr->dynflags & UNIT_TMR_UNIT) && sim_timer_is_active(uptr)));
 }
 
 /* sim_activate_time - return activation time

@@ -27,8 +27,10 @@
  * driven negative by a late check). Everything here runs on the simulator's
  * main thread.
  *
- * A queued UNIT has UNIT::next set to QUEUE_LIST_END (it is not a link) so
- * that sim_is_active can tell that it is queued.
+ * A queued UNIT has UNIT::event_queued set, so that sim_is_active can tell that
+ * it is queued in constant time. (A position in the heap would not do: it
+ * changes whenever the heap reorders. A bit of UNIT::dynflags would not do
+ * either: devices keep their own state there.)
  */
 
 /* Empty the queue and set time to zero. The caller has already cancelled the

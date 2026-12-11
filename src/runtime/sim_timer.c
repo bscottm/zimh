@@ -2802,10 +2802,12 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
             return ((int32_t)d_result) + 1;
         }
     }
-#if defined(SIM_ASYNCH_IO)
-    if (uptr->a_next)
-        return uptr->a_event_time + 1;
-#endif
+    {
+        int32_t posted_time;
+
+        if (sim_aio_posted_time(uptr, &posted_time))
+            return posted_time + 1;
+    }
 
     if (uptr->cancel == &_sim_coschedule_cancel) {
         for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
@@ -2824,7 +2826,7 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
         }
     }
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        if ((uptr == &sim_timer_units[tmr]) && (uptr->next)) {
+        if ((uptr == &sim_timer_units[tmr]) && (uptr->event_queued || uptr->next)) {
             return _sim_activate_time(&sim_timer_units[tmr]);
         }
     }
@@ -2865,14 +2867,17 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
             return result;
         }
     }
-#if defined(SIM_ASYNCH_IO)
-    if (uptr->a_next) {
-        result = uptr->usecs_remaining + (1000000.0 * (uptr->a_event_time / sim_timer_inst_per_sec())) + 1;
-        sim_debug(DBG_QUE, &sim_timer_dev, "sim_timer_activate_time_usecs(%s) asynch - %.0f usecs, inst_per_sec=%.0f\n",
-                  sim_uname(uptr), result, sim_timer_inst_per_sec());
-        return result;
+    {
+        int32_t posted_time;
+
+        if (sim_aio_posted_time(uptr, &posted_time)) {
+            result = uptr->usecs_remaining + (1000000.0 * (posted_time / sim_timer_inst_per_sec())) + 1;
+            sim_debug(DBG_QUE, &sim_timer_dev,
+                      "sim_timer_activate_time_usecs(%s) asynch - %.0f usecs, inst_per_sec=%.0f\n", sim_uname(uptr),
+                      result, sim_timer_inst_per_sec());
+            return result;
+        }
     }
-#endif
 
     if (uptr->cancel == &_sim_coschedule_cancel) {
         for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
@@ -2902,7 +2907,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         RTC *rtc = &rtcs[tmr];
 
-        if ((uptr == rtc->clock_unit) && (uptr->next)) {
+        if ((uptr == rtc->clock_unit) && (uptr->event_queued || uptr->next)) {
             result = rtc->clock_unit->usecs_remaining +
                      (1000000.0 * (sim_activate_time(&sim_timer_units[tmr]) - 1)) / sim_timer_inst_per_sec();
             sim_debug(DBG_QUE, &sim_timer_dev,
@@ -2910,7 +2915,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
                       sim_uname(uptr), result, sim_timer_inst_per_sec(), uptr->usecs_remaining);
             return result;
         }
-        if ((uptr == &sim_timer_units[tmr]) && (uptr->next)) {
+        if ((uptr == &sim_timer_units[tmr]) && (uptr->event_queued || uptr->next)) {
             result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec();
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) clock - %.0f usecs, inst_per_sec=%.0f, usecs_remaining=%.0f\n",
