@@ -30,6 +30,15 @@ add_unit_test(unit-scp-register
         ${PROJECT_SOURCE_DIR}/tests/unit/support
 )
 
+add_unit_test(unit-scp-events
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_scp_events.c
+    INCLUDES
+        ${SIMH_SOURCE_ROOT}
+        ${PROJECT_SOURCE_DIR}/tests/unit/support
+)
+
 add_unit_test(unit-scp-context
     LABEL unit
     SOURCES

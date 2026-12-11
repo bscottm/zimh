@@ -13,6 +13,7 @@ set(SIM_SOURCES
     ${SIMH_CORE_ROOT}/scp_help_engine.c
     ${SIMH_CORE_ROOT}/scp_parse.c
     ${SIMH_CORE_ROOT}/scp_unit.c
+    ${SIMH_EVENTS_ROOT}/event_shadow.c
     ${SIMH_EVENTS_ROOT}/minheap.c
     ${SIMH_EVENTS_ROOT}/wallclock.c
     ${SIMH_RUNTIME_ROOT}/sim_aio.c
