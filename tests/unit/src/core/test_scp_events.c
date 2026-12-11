@@ -18,15 +18,20 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "test_cmocka.h"
 
 #include "scp.h"
 #include "sim_defs.h"
-#include "simevents/sim_event_shadow.h"
+#include "sim_tempfile.h"
+#include "simevents/sim_event_queue.h"
 #include "test_scp_fixture.h"
 #include "test_simh_personality.h"
 #include "test_support.h"
+
+/* SHOW QUEUE, which scp.c exports but does not declare in a header. */
+t_stat show_queue(FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
 
 #define NUM_UNITS 8
 #define NO_STOP (-1)
@@ -56,8 +61,7 @@ static t_stat recording_svc(UNIT *uptr)
 /* Empty the queue and leave the countdown in its queue-empty state. */
 static void drain_queue(void)
 {
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel(sim_clock_queue);
+    sim_cancel_all_events();
 }
 
 static int setup_events_fixture(void **state)
@@ -65,6 +69,7 @@ static int setup_events_fixture(void **state)
     (void)state;
 
     drain_queue();
+    sim_equeue_reset(); /* time zero, nothing queued */
     sim_is_running = false;
     service_calls = 0;
     stop_on_unit = NO_STOP;
@@ -88,8 +93,6 @@ static int teardown_events_fixture(void **state)
     (void)state;
 
     drain_queue();
-    sim_event_shadow_set(false);
-    sim_event_shadow_abort = true;
     simh_test_reset_simulator_state();
     free(fixture);
     fixture = NULL;
@@ -108,25 +111,6 @@ static t_stat run_instructions(int32_t count)
     return sim_process_event();
 }
 
-/* Portable setenv/unsetenv for ZIMH_EVENT_SHADOW. */
-static void set_shadow_env(const char *value)
-{
-#if defined(_WIN32)
-    assert_int_equal(_putenv_s("ZIMH_EVENT_SHADOW", value), 0);
-#else
-    assert_int_equal(setenv("ZIMH_EVENT_SHADOW", value, 1), 0);
-#endif
-}
-
-static void unset_shadow_env(void)
-{
-#if defined(_WIN32)
-    assert_int_equal(_putenv_s("ZIMH_EVENT_SHADOW", ""), 0);
-#else
-    assert_int_equal(unsetenv("ZIMH_EVENT_SHADOW"), 0);
-#endif
-}
-
 /* Events fire in time order, whatever order they were activated in. */
 static void test_activation_orders_events_by_time(void **state)
 {
@@ -137,29 +121,22 @@ static void test_activation_orders_events_by_time(void **state)
     assert_int_equal(sim_activate(unit_at(2), 20), SCPE_OK);
 
     assert_int_equal(sim_qcount(), 3);
-    assert_ptr_equal(sim_clock_queue, unit_at(1));
+    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
     assert_int_equal(sim_interval, 10);
     assert_int_equal(sim_activate_time(unit_at(1)), 11); /* time + 1 */
     assert_int_equal(sim_activate_time(unit_at(2)), 21);
     assert_int_equal(sim_activate_time(unit_at(0)), 31);
 
     /* Reach the last event's time exactly. The check is late for the first
-     * two, so it catches up on them. The last event, which is due exactly
-     * now, is not fired in the same pass, and it is rescheduled a full delta
-     * (10) after the previous event instead of being fired at once: catch-up
-     * does not recover the lateness of the final event. A queue keyed on
-     * absolute time would fire it immediately; see
-     * projects/clock_queue_heap.md. */
+     * two, but time is exact, so all three are due and fire in due order in
+     * one pass. (A list that kept times as deltas fired two and made the
+     * third wait another 10 instructions.) */
     assert_int_equal(run_instructions(30), SCPE_OK);
-    assert_int_equal(service_calls, 2);
+    assert_int_equal(service_calls, 3);
     assert_int_equal((int)service_order[0], 1);
     assert_int_equal((int)service_order[1], 2);
-    assert_true(sim_is_active(unit_at(0)));
-    assert_int_equal(sim_interval, 10);
-
-    assert_int_equal(run_instructions(10), SCPE_OK);
-    assert_int_equal(service_calls, 3);
     assert_int_equal((int)service_order[2], 0);
+    assert_int_equal(sim_qcount(), 0);
 }
 
 /* Events due at the same time fire in the order they were activated. */
@@ -297,7 +274,7 @@ static void test_activate_abs_requeues_active_unit(void **state)
     assert_int_equal(sim_activate_abs(unit_at(0), 30), SCPE_OK);
 
     assert_int_equal(sim_qcount(), 2);
-    assert_ptr_equal(sim_clock_queue, unit_at(1));
+    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
     assert_int_equal(sim_activate_time(unit_at(1)), 21);
     assert_int_equal(sim_activate_time(unit_at(0)), 31);
 }
@@ -331,7 +308,7 @@ static void test_cancel_head_event_moves_countdown(void **state)
 
     assert_int_equal(sim_cancel(unit_at(0)), SCPE_OK);
 
-    assert_ptr_equal(sim_clock_queue, unit_at(1));
+    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
     assert_int_equal(sim_interval, 21); /* 25 minus the 4 already executed */
     assert_int_equal(sim_activate_time(unit_at(1)), 22);
 }
@@ -370,7 +347,7 @@ static void test_cancel_last_event_empties_queue(void **state)
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_cancel(unit_at(0)), SCPE_OK);
 
-    assert_ptr_equal(sim_clock_queue, QUEUE_LIST_END);
+    assert_null(sim_clock_queue_head());
     assert_int_equal(sim_qcount(), 0);
     assert_int_equal(sim_interval, NOQUEUE_WAIT);
     assert_int_equal(sim_activate_time(unit_at(0)), 0);
@@ -454,7 +431,7 @@ static void test_late_check_of_last_event_empties_queue(void **state)
 
     assert_int_equal(run_instructions(13), SCPE_OK); /* interval is now -3 */
     assert_int_equal(service_calls, 1);
-    assert_ptr_equal(sim_clock_queue, QUEUE_LIST_END);
+    assert_null(sim_clock_queue_head());
     assert_int_equal(sim_interval, NOQUEUE_WAIT);
 }
 
@@ -470,7 +447,7 @@ static void test_late_check_of_all_events_empties_queue(void **state)
     assert_int_equal(service_calls, 2);
     assert_int_equal((int)service_order[0], 0);
     assert_int_equal((int)service_order[1], 1);
-    assert_ptr_equal(sim_clock_queue, QUEUE_LIST_END);
+    assert_null(sim_clock_queue_head());
     assert_int_equal(sim_interval, NOQUEUE_WAIT);
 }
 
@@ -501,144 +478,251 @@ static void test_service_can_activate_another_unit(void **state)
     assert_int_equal(sim_qcount(), 0);
 }
 
-/* ---- The shadow heap (src/simevents/event_shadow.c) ---- */
+/* ---- Exact time (src/simevents/event_queue.c) ---- */
 
-/* With the shadow heap on, ordinary queue traffic leaves both queues in
- * agreement, including a pass that catches up on late events. */
-static void test_shadow_follows_queue_operations(void **state)
+/* A late check does not lose the lateness: time counts every instruction. */
+static void test_gtime_is_exact_after_late_check(void **state)
 {
+    double start = sim_gtime();
+
     (void)state;
 
-    sim_event_shadow_set(true);
-    assert_int_equal(sim_activate(unit_at(0), 30), SCPE_OK);
-    assert_int_equal(sim_activate(unit_at(1), 10), SCPE_OK);
-    assert_int_equal(sim_activate(unit_at(2), 20), SCPE_OK);
-    assert_int_equal(sim_activate(unit_at(3), 25), SCPE_OK);
-    assert_int_equal(sim_cancel(unit_at(3)), SCPE_OK);
-    assert_int_equal(sim_cancel(unit_at(3)), SCPE_OK); /* not queued */
-    assert_true(sim_event_shadow_check("test"));
-
-    assert_int_equal(run_instructions(12), SCPE_OK);
-    assert_int_equal(sim_activate(unit_at(4), 5), SCPE_OK);
-    assert_int_equal(run_instructions(40), SCPE_OK); /* late: catches up */
-    assert_int_equal(sim_activate(unit_at(5), 3), SCPE_OK);
-    assert_int_equal(run_instructions(3), SCPE_OK);
-
-    assert_int_equal(sim_qcount(), 0);
-    assert_true(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_mismatches, 0);
-}
-
-/* A late check of the final event, which shifts shadow time back. */
-static void test_shadow_follows_late_check_of_last_event(void **state)
-{
-    (void)state;
-
-    sim_event_shadow_set(true);
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    assert_int_equal(sim_activate(unit_at(1), 12), SCPE_OK);
     assert_int_equal(run_instructions(30), SCPE_OK);
-    assert_int_equal(sim_event_shadow_mismatches, 0);
-    assert_true(sim_event_shadow_check("test"));
+    assert_int_equal(service_calls, 1);
+    assert_float_equal(sim_gtime() - start, 30.0, 0.0);
 }
 
-/* A UNIT that is in the list but not the heap is reported. */
-static void test_shadow_detects_unit_missing_from_heap(void **state)
+/* A forced check (sim_interval = 0) fires the earliest event, and time moves
+ * to when it was due. */
+static void test_forced_check_runs_earliest_event(void **state)
+{
+    double start = sim_gtime();
+
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 100), SCPE_OK);
+    assert_int_equal(sim_activate(unit_at(1), 200), SCPE_OK);
+    sim_interval = 0;
+    assert_int_equal(sim_process_event(), SCPE_OK);
+
+    assert_int_equal(service_calls, 1);
+    assert_int_equal((int)service_order[0], 0);
+    assert_float_equal(sim_gtime() - start, 100.0, 0.0);
+    assert_int_equal(sim_interval, 100); /* unit 1 is 100 further on */
+}
+
+/* An event due later than an event queued by a service routine still waits. */
+static void test_events_queued_by_service_wait_their_turn(void **state)
 {
     (void)state;
 
-    sim_event_shadow_set(true);
-    sim_event_shadow_abort = false;
+    assert_int_equal(sim_activate(unit_at(0), 5), SCPE_OK);
+    assert_int_equal(sim_activate(unit_at(2), 50), SCPE_OK);
+    unit_at(0)->action = chaining_svc; /* queues unit 1, 7 instructions on */
+    assert_int_equal(run_instructions(5), SCPE_OK);
+    assert_int_equal(sim_interval, 7);
+    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
+}
+
+/* Setting the time moves it without moving the events' distance from now. */
+static void test_set_time_keeps_distances(void **state)
+{
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    assert_int_equal(sim_activate(unit_at(1), 25), SCPE_OK);
+
+    sim_equeue_set_time(1000.0, 5);
+
+    assert_float_equal(sim_gtime(), 1000.0, 0.0);
+    assert_int_equal(sim_grtime(), 5);
+    assert_int_equal(sim_activate_time(unit_at(0)), 11);
+    assert_int_equal(sim_activate_time(unit_at(1)), 26);
+    assert_int_equal(run_instructions(10), SCPE_OK);
+    assert_int_equal(service_calls, 1);
+    assert_int_equal(sim_grtime(), 15);
+}
+
+/* The relative time is the low 32 bits of time and rolls over. */
+static void test_rtime_rolls_over(void **state)
+{
+    (void)state;
+
+    sim_equeue_set_time(4294967296.0 + 7.0, 100);
+    assert_int_equal(sim_grtime(), 100);
+    sim_interval -= 5;
+    assert_int_equal(sim_grtime(), 105);
+    sim_equeue_set_time(4294967296.0 - 2.0, 0xFFFFFFFEu);
+    sim_interval -= 5;
+    assert_int_equal(sim_grtime(), 3);
+}
+
+/* Clamping a negative countdown keeps the time and stops the catching up. */
+static void test_clamp_interval_keeps_time(void **state)
+{
+    double start = sim_gtime();
+
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    sim_interval -= 15;
+    assert_float_equal(sim_gtime() - start, 15.0, 0.0);
+
+    sim_equeue_clamp_interval();
+    assert_int_equal(sim_interval, 0);
+    assert_float_equal(sim_gtime() - start, 15.0, 0.0);
+
+    sim_equeue_clamp_interval(); /* already clamped: no change */
+    assert_int_equal(sim_interval, 0);
+    assert_float_equal(sim_gtime() - start, 15.0, 0.0);
+    assert_int_equal(sim_process_event(), SCPE_OK);
+    assert_int_equal(service_calls, 1);
+}
+
+/* Clamping a countdown that has not expired does nothing. */
+static void test_clamp_interval_ignores_positive_interval(void **state)
+{
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    sim_equeue_clamp_interval();
+    assert_int_equal(sim_interval, 10);
+}
+
+/* The queued UNITs are listed in due order, up to the limit given. */
+static void test_queue_units_lists_in_due_order(void **state)
+{
+    UNIT *units[4];
+
+    (void)state;
+
+    assert_int_equal((int)sim_clock_queue_units(units, 4), 0);
+    assert_null(sim_clock_queue_head());
+
+    assert_int_equal(sim_activate(unit_at(2), 30), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 20), SCPE_OK);
 
-    sim_event_shadow_remove(unit_at(1));
-    assert_false(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_mismatches, 1);
+    assert_int_equal((int)sim_clock_queue_units(units, 4), 3);
+    assert_ptr_equal(units[0], unit_at(0));
+    assert_ptr_equal(units[1], unit_at(1));
+    assert_ptr_equal(units[2], unit_at(2));
+    assert_int_equal((int)sim_clock_queue_units(units, 2), 2);
+    assert_int_equal((int)sim_clock_queue_units(units, 0), 0);
 }
 
-/* A UNIT that is in the heap but not the list is reported. */
-static void test_shadow_detects_unit_missing_from_list(void **state)
+/* Cancelling everything leaves an empty queue and an idle burst. */
+static void test_cancel_all_events(void **state)
 {
     (void)state;
 
-    sim_event_shadow_set(true);
-    sim_event_shadow_abort = false;
-    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-
-    sim_event_shadow_activate(unit_at(1), 0.0, 5);
-    assert_false(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_mismatches, 1);
-}
-
-/* The same UNITs in a different order are counted, but are not an error. */
-static void test_shadow_counts_reordered_units(void **state)
-{
-    (void)state;
-
-    sim_event_shadow_set(true);
-    sim_event_shadow_abort = false;
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 20), SCPE_OK);
-    assert_int_equal(sim_event_shadow_reorders, 0);
+    sim_cancel_all_events();
 
-    sim_event_shadow_remove(unit_at(0));
-    sim_event_shadow_activate(unit_at(0), sim_gtime(), 50);
-    assert_true(sim_event_shadow_check("test"));
-    assert_true(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_reorders, 2);
-    assert_int_equal(sim_event_shadow_mismatches, 0);
+    assert_null(sim_clock_queue_head());
+    assert_int_equal(sim_qcount(), 0);
+    assert_int_equal(sim_interval, NOQUEUE_WAIT);
 }
 
-/* Shifting time moves every key and so cannot reorder them. */
-static void test_shadow_shift_keeps_order(void **state)
+/* Before anything has ever been queued the queue does not exist yet, and every
+ * question about it has the empty answer. */
+static void test_unused_queue_answers_empty(void **state)
+{
+    double remaining = 0.0;
+
+    (void)state;
+
+    assert_false(sim_equeue_remaining(unit_at(0), &remaining));
+    assert_false(sim_equeue_remove(unit_at(0)));
+    assert_null(sim_equeue_pop_due());
+    assert_int_equal((int)sim_equeue_count(), 0);
+    assert_null(sim_clock_queue_head());
+    assert_int_equal((int)sim_qcount(), 0);
+}
+
+/* Removing a UNIT that is not queued changes nothing, and neither does asking
+ * about one, however many others are queued. */
+static void test_unqueued_unit_is_not_found(void **state)
+{
+    double remaining = 0.0;
+
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    assert_false(sim_equeue_remove(unit_at(1)));
+    assert_false(sim_equeue_remaining(unit_at(1), &remaining));
+    assert_true(sim_equeue_remaining(unit_at(0), &remaining));
+    assert_float_equal(remaining, 10.0, 0.0);
+    assert_int_equal(sim_interval, 10);
+}
+
+/* The earliest event is not popped before it is due, and is popped when it is. */
+static void test_pop_due_waits_for_due_time(void **state)
 {
     (void)state;
 
-    sim_event_shadow_set(true);
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    assert_null(sim_equeue_pop_due());
+    sim_interval -= 9;
+    assert_null(sim_equeue_pop_due());
+    sim_interval -= 1;
+    assert_ptr_equal(sim_equeue_pop_due(), unit_at(0));
+    assert_false(sim_is_active(unit_at(0)));
+    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+}
+
+/* A UNIT that is not queued has no wait. (The wait of one that is queued
+ * depends on the execution rate and is tested in test_wallclock.c, which
+ * calibrates a clock.) */
+static void test_activate_time_usecs_of_idle_unit(void **state)
+{
+    (void)state;
+
+    assert_float_equal(sim_activate_time_usecs(unit_at(0)), 0.0, 0.0);
+}
+
+/* An overdue event is "due in one": the time the next check will run it. */
+static void test_activate_time_of_overdue_event(void **state)
+{
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    sim_interval -= 25;
+    assert_int_equal(sim_activate_time(unit_at(0)), 1);
+}
+
+/* SHOW QUEUE lists the queued UNITs and the time. */
+static void test_show_queue_lists_events(void **state)
+{
+    char *text = NULL;
+    size_t size = 0;
+    FILE *stream = sim_tmpfile();
+
+    (void)state;
+
+    assert_non_null(stream);
+    assert_int_equal(show_queue(stream, NULL, NULL, 0, NULL), SCPE_OK);
+    assert_int_equal(fflush(stream), 0);
+    rewind(stream);
+    assert_int_equal(simh_test_read_stream(stream, &text, &size), 0);
+    assert_non_null(strstr(text, "event queue empty"));
+    free(text);
+    fclose(stream);
+
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 20), SCPE_OK);
-
-    sim_event_shadow_shift(-7.0);
-    assert_true(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_reorders, 0);
-}
-
-/* More events than the shadow heap's first allocation. */
-static void test_shadow_heap_grows(void **state)
-{
-    UNIT many[40];
-
-    (void)state;
-
-    sim_event_shadow_set(true);
-    for (int i = 0; i < 40; i++) {
-        many[i] = *unit_at(0);
-        assert_int_equal(sim_activate(&many[i], 100 + i), SCPE_OK);
-    }
-    assert_true(sim_event_shadow_check("test"));
-    for (int i = 0; i < 40; i++)
-        assert_int_equal(sim_cancel(&many[i]), SCPE_OK);
-    assert_true(sim_event_shadow_check("test"));
-    assert_int_equal(sim_event_shadow_mismatches, 0);
-}
-
-/* The environment variable turns the shadow heap on at startup. */
-static void test_shadow_init_reads_environment(void **state)
-{
-    (void)state;
-
-    set_shadow_env("1");
-    sim_event_shadow_init();
-    assert_true(sim_event_shadow_on);
-
-    set_shadow_env("");
-    sim_event_shadow_init();
-    assert_false(sim_event_shadow_on);
-
-    unset_shadow_env();
-    sim_event_shadow_init();
-    assert_false(sim_event_shadow_on);
+    stream = sim_tmpfile();
+    assert_non_null(stream);
+    assert_int_equal(show_queue(stream, NULL, NULL, 0, NULL), SCPE_OK);
+    assert_int_equal(fflush(stream), 0);
+    rewind(stream);
+    assert_int_equal(simh_test_read_stream(stream, &text, &size), 0);
+    assert_non_null(strstr(text, "event queue status"));
+    assert_non_null(strstr(text, "EVT"));
+    free(text);
+    fclose(stream);
 }
 
 #define EVENT_TEST(name) cmocka_unit_test_setup_teardown(name, setup_events_fixture, teardown_events_fixture)
@@ -668,14 +752,21 @@ int main(void)
         EVENT_TEST(test_late_check_of_last_event_empties_queue),
         EVENT_TEST(test_late_check_of_all_events_empties_queue),
         EVENT_TEST(test_service_can_activate_another_unit),
-        EVENT_TEST(test_shadow_follows_queue_operations),
-        EVENT_TEST(test_shadow_follows_late_check_of_last_event),
-        EVENT_TEST(test_shadow_detects_unit_missing_from_heap),
-        EVENT_TEST(test_shadow_detects_unit_missing_from_list),
-        EVENT_TEST(test_shadow_counts_reordered_units),
-        EVENT_TEST(test_shadow_shift_keeps_order),
-        EVENT_TEST(test_shadow_heap_grows),
-        EVENT_TEST(test_shadow_init_reads_environment),
+        EVENT_TEST(test_gtime_is_exact_after_late_check),
+        EVENT_TEST(test_forced_check_runs_earliest_event),
+        EVENT_TEST(test_events_queued_by_service_wait_their_turn),
+        EVENT_TEST(test_set_time_keeps_distances),
+        EVENT_TEST(test_rtime_rolls_over),
+        EVENT_TEST(test_clamp_interval_keeps_time),
+        EVENT_TEST(test_clamp_interval_ignores_positive_interval),
+        EVENT_TEST(test_queue_units_lists_in_due_order),
+        EVENT_TEST(test_cancel_all_events),
+        EVENT_TEST(test_unused_queue_answers_empty),
+        EVENT_TEST(test_unqueued_unit_is_not_found),
+        EVENT_TEST(test_pop_due_waits_for_due_time),
+        EVENT_TEST(test_activate_time_usecs_of_idle_unit),
+        EVENT_TEST(test_activate_time_of_overdue_event),
+        EVENT_TEST(test_show_queue_lists_events),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

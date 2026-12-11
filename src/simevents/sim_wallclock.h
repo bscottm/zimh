@@ -53,6 +53,11 @@ size_t sim_event_count(const SIM_EVENT_HEAP *h);
  * order. Returns false, leaving the heap unchanged, when it is full. */
 bool sim_event_insert(SIM_EVENT_HEAP *h, const SIM_UNIT_EVENT *ev);
 
+/* Insert a copy of `*ev`, creating the heap first when `h` is NULL (with room
+ * for `initial_capacity` events) and doubling it when it is full. The heap may
+ * move, so the caller must use the returned pointer from then on. */
+SIM_EVENT_HEAP *sim_event_heap_add(SIM_EVENT_HEAP *h, const SIM_UNIT_EVENT *ev, size_t initial_capacity);
+
 /* The earliest event, or NULL when the heap is empty. The pointer is only
  * valid until the next heap modification. */
 const SIM_UNIT_EVENT *sim_pending_event(const SIM_EVENT_HEAP *h);

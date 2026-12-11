@@ -218,7 +218,7 @@
 #include "sim_video.h"
 #include "sim_sock.h"
 #include "sim_frontpanel.h"
-#include "simevents/sim_event_shadow.h"
+#include "simevents/sim_event_queue.h"
 #include "zimh_version.h"
 #include <ctype.h>
 #include <inttypes.h>
@@ -432,7 +432,6 @@ t_stat sim_set_asynch (int32_t flag, const char *cptr);
 static t_stat sim_sanity_check_register_declarations (DEVICE **devices);
 static void fix_writelock_mtab (DEVICE *dptr);
 static t_stat _sim_debug_flush (void);
-static void update_sim_time (void);
 
 /* Global data */
 
@@ -447,7 +446,6 @@ const char *sim_prog_name = NULL;                       /* pointer to the execut
                                                         /* Executable's prefix, e.g, "zimh-" */
 const char *sim_prog_prefix = SIM_EXE_PREFIX(ZIMH_EXECUTABLE_PREFIX);
 DEVICE *sim_dflt_dev = NULL;
-UNIT *sim_clock_queue = QUEUE_LIST_END;
 int32_t sim_interval = 0;
 const char *sim_vm_interval_units = "instructions";     /* Simulator can change to "cycles" as needed */
 const char *sim_vm_step_unit = "instruction";           /* Simulator can change */
@@ -474,9 +472,6 @@ int32_t sim_runlimit_value = 0;
 const char *sim_runlimit_units = NULL;
 bool sim_file_compare_diff_valid = false;
 size_t sim_file_compare_diff_offset = 0;
-static double sim_vm_time;
-static uint32_t sim_rtime;
-static int32_t noqueue_time;
 volatile bool stop_cpu = false;
 volatile bool sigterm_received = false;
 static uint_t sim_stop_sleep_ms = 250;
@@ -2631,11 +2626,7 @@ for (i = 0; cmd_table[i].name; i++) {
     free (cmd_name);
     }
 stop_cpu = false;
-sim_interval = 0;
-sim_vm_time = sim_rtime = 0;
-noqueue_time = 0;
-sim_clock_queue = QUEUE_LIST_END;
-sim_event_shadow_init ();                               /* checking aid, off unless asked for */
+sim_equeue_reset ();                                    /* empty event queue, time zero */
 sim_is_running = false;
 sim_log = NULL;
 if (sim_emax <= 0)
@@ -5451,6 +5442,8 @@ else if (!flag)
 return SCPE_OK;
 }
 
+#define SHOW_QUEUE_MAX 512 /* most events SHOW QUEUE lists */
+
 t_stat show_queue(FILE *st, DEVICE *dnotused, UNIT *unotused, int32_t flag, const char *cptr)
 {
     DEVICE *dptr;
@@ -5460,16 +5453,19 @@ t_stat show_queue(FILE *st, DEVICE *dnotused, UNIT *unotused, int32_t flag, cons
     memset(&buf, 0, sizeof(buf));
     if (cptr && (*cptr != 0))
         return SCPE_2MARG;
-    if (sim_clock_queue == QUEUE_LIST_END)
-        fprintf(st, "%s event queue empty, time = %.0f, executing %s %s/sec\n", sim_name, sim_vm_time,
+    if (sim_clock_queue_head() == NULL)
+        fprintf(st, "%s event queue empty, time = %.0f, executing %s %s/sec\n", sim_name, sim_gtime(),
                 sim_fmt_numeric(sim_timer_inst_per_sec()), sim_vm_interval_units);
     else {
         const char *tim = "";
         double inst_per_sec = sim_timer_inst_per_sec();
+        UNIT *queued[SHOW_QUEUE_MAX];
+        size_t queued_count = sim_clock_queue_units(queued, SHOW_QUEUE_MAX);
 
-        fprintf(st, "%s event queue status, time = %.0f, executing %s %s/sec\n", sim_name, sim_vm_time,
+        fprintf(st, "%s event queue status, time = %.0f, executing %s %s/sec\n", sim_name, sim_gtime(),
                 sim_fmt_numeric(inst_per_sec), sim_vm_interval_units);
-        for (uptr = sim_clock_queue; uptr != QUEUE_LIST_END; uptr = uptr->next) {
+        for (size_t qi = 0; qi < queued_count; qi++) {
+            uptr = queued[qi];
             if (uptr == &sim_step_unit)
                 fprintf(st, "  Step timer");
             else if (sim_expect_is_unit(uptr))
@@ -7035,8 +7031,12 @@ fprintf (sfile, "%s\n%s\n%s\n%s\n%s\n%.0f\n",
     save_vercur,                                        /* [V2.5] save format */
     sim_savename,                                       /* sim name */
     sim_si64, sim_sa64, eth_capabilities(),             /* [V3.5] options */
-    sim_vm_time);                                       /* [V3.2] sim time */
-WRITE_I (sim_rtime);                                    /* [V2.6] sim rel time */
+    sim_gtime ());                                      /* [V3.2] sim time */
+{
+uint32_t saved_rtime = sim_grtime ();
+
+WRITE_I (saved_rtime);                                  /* [V2.6] sim rel time */
+}
 fprintf (sfile, "zimh version: %s\n", ZIMH_VERSION);
 
 for (device_count = 0; sim_devices[device_count]; device_count++);/* count devices */
@@ -7202,6 +7202,8 @@ bool force_restore = ((sim_switches & SWMASK ('F')) != 0);
 bool dont_detach_attach = ((sim_switches & SWMASK ('D')) != 0);
 bool suppress_warning = ((sim_switches & SWMASK ('Q')) != 0);
 bool warned = false;
+double restored_vm_time = 0.0;
+uint32_t restored_rtime = 0;
 
 sim_debug (SIM_DBG_RESTORE, &sim_scp_dev, "sim_rest (force=%d, dont_detach=%d, nowarnings=%d)\n", force_restore, dont_detach_attach, suppress_warning);
 sim_switches &= ~(SWMASK ('F') | SWMASK ('D') | SWMASK ('Q'));  /* remove digested switches */
@@ -7256,10 +7258,11 @@ if (v35) {                                              /* [V3.5+] options */
     }
 if (v32) {                                              /* [V3.2+] time as string */
     READ_S (buf);
-    sscanf (buf, "%lf", &sim_vm_time);
+    sscanf (buf, "%lf", &restored_vm_time);
     }
-else READ_I (sim_vm_time);                              /* sim time */
-READ_I (sim_rtime);                                     /* [V2.6+] sim rel time */
+else READ_I (restored_vm_time);                         /* sim time */
+READ_I (restored_rtime);                                /* [V2.6+] sim rel time */
+sim_equeue_set_time (restored_vm_time, restored_rtime); /* queued events keep their distance */
 if (v40)
     READ_S (buf);                                       /* read saved version */
 if (!dont_detach_attach)
@@ -7839,7 +7842,6 @@ sim_cancel (&sim_flush_unit);                           /* cancel flush timer */
 sim_cancel_step ();                                     /* cancel step timer */
 sim_throt_cancel ();                                    /* cancel throttle */
 sim_aio_update_queue();
-update_sim_time();                                      /* update sim time */
 return r | ((sim_switches & SWMASK ('Q')) ? SCPE_NOMESSAGE : 0);
 }
 
@@ -7869,10 +7871,8 @@ t_stat sim_run_boot_prep (int32_t flag)
 t_stat r;
 
 /* reset queue */
-while (sim_clock_queue != QUEUE_LIST_END)
-    sim_cancel (sim_clock_queue);
-sim_vm_time = sim_rtime = 0;
-noqueue_time = sim_interval = 0;
+sim_cancel_all_events ();
+sim_equeue_reset ();
 r = reset_all (0);
 if ((r == SCPE_OK) && (flag == RU_RUN)) {
     if ((run_cmd_did_reset) && (0 == (sim_switches & SWMASK ('Q')))) {
@@ -10032,66 +10032,29 @@ const char *sim_fmt_secs(double seconds)
 t_stat sim_process_event (void)
 {
 UNIT *uptr;
-t_stat reason, bare_reason;
-int32_t sim_interval_catchup;
+t_stat reason = SCPE_OK;
+t_stat bare_reason;
 
 if (stop_cpu) {                                         /* stop CPU? */
     stop_cpu = false;
     return SCPE_STOP;
     }
 sim_aio_update_queue();
-update_sim_time();                                      /* update sim time */
 if (sim_interval > 0) {
     sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Interval not yet expired: %d\n", sim_interval);
     return SCPE_OK;
     }
-if (sim_clock_queue == QUEUE_LIST_END) {                /* queue empty? */
-    sim_interval = noqueue_time = NOQUEUE_WAIT;         /* flag queue empty */
+if (sim_clock_queue_head () == NULL) {                  /* queue empty? */
+    sim_equeue_idle_burst ();                           /* start a new idle burst */
     sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Queue Empty New Interval = %d\n", sim_interval);
     return SCPE_OK;
     }
 sim_processing_event = true;
-/* If sim_interval is negative, we've missed the opportunity to  */
-/* dispatch one or more events when they were scheduled to fire. */
-/* To accomodate this, we backup time to when the first event    */
-/* was supposed to fire and advance it from there until things   */
-/* have caught up.                                               */
-if (sim_interval < 0) {
-    double vm_before = sim_vm_time;
-
-    sim_interval_catchup = sim_interval;
-    sim_interval = 0;
-    update_sim_time();                          /* update sim time */
-    if (sim_event_shadow_on)
-        sim_event_shadow_shift (sim_vm_time - vm_before);
-    sim_debug (SIM_DBG_EVENT_NEG, &sim_scp_dev, "Processing event for %s with sim_interval = %d, event time = %.0f\n",
-        sim_uname (sim_clock_queue), sim_interval_catchup, sim_gtime ());
-    if (sim_clock_queue->next != QUEUE_LIST_END)
-        sim_debug (SIM_DBG_EVENT_NEG, &sim_scp_dev, "- Next event for %s after = %d\n",
-            sim_uname (sim_clock_queue->next), sim_clock_queue->next->time);
-    sim_vm_time -= sim_clock_queue->time;
-    sim_rtime -= sim_clock_queue->time;
-    if (sim_event_shadow_on)
-        sim_event_shadow_shift (-(double)sim_clock_queue->time);
-    }
-else
-    sim_interval_catchup = 0;
-do {
-    uptr = sim_clock_queue;                             /* get first */
-    sim_clock_queue = uptr->next;                       /* remove first */
-    uptr->next = NULL;                                  /* hygiene */
-    uptr->time = 0;
-    if (sim_event_shadow_on) {
-        sim_event_shadow_remove (uptr);
-        sim_event_shadow_check ("sim_process_event");
-        }
-    if (sim_clock_queue != QUEUE_LIST_END) {
-        if (sim_interval_catchup < 0)
-            sim_interval = -sim_interval_catchup;
-        sim_interval += sim_interval_catchup + sim_clock_queue->time;
-        }
-    else
-        sim_interval = noqueue_time = NOQUEUE_WAIT;
+/* The countdown has expired, possibly some time ago (sim_interval is      */
+/* negative when a check was late). Time is exact either way, so every     */
+/* event that is now due fires, in due order, however late the check was.  */
+/* An event queued by one of these services that is already due fires too. */
+while ((uptr = sim_equeue_pop_due ()) != NULL) {        /* next due event? */
     AIO_EVENT_BEGIN(uptr);
     if (uptr->usecs_remaining) {
         sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Requeueing %s after %.0f usecs\n", sim_uname (uptr), uptr->usecs_remaining);
@@ -10105,16 +10068,6 @@ do {
             reason = SCPE_OK;
         }
     AIO_EVENT_COMPLETE(uptr, reason);
-    if ((sim_interval_catchup < -1) &&                  /* still catching up and */
-        (sim_clock_queue != QUEUE_LIST_END)) {          /* an event remains? */
-        sim_interval_catchup += sim_clock_queue->time;
-        sim_vm_time += sim_clock_queue->time;
-        sim_rtime += sim_clock_queue->time;
-        if (sim_event_shadow_on)
-            sim_event_shadow_shift ((double)sim_clock_queue->time);
-        }
-    else
-        sim_interval_catchup = 0;
     bare_reason = SCPE_BARE_STATUS (reason);
     if ((bare_reason != SCPE_OK)      && /* Provide context for unexpected errors */
         (bare_reason >= SCPE_BASE)    &&
@@ -10130,17 +10083,15 @@ do {
         else
             sim_messagef (reason, "\nUnexpected internal error while processing event for %s which returned %d - %s\n", sim_uname (uptr), reason, sim_error_text (reason));
         }
-    } while ((reason == SCPE_OK) &&
-             ((sim_interval + sim_interval_catchup) <= 0) &&
-             (sim_clock_queue != QUEUE_LIST_END) &&
-             (!stop_cpu));
+    if ((reason != SCPE_OK) || stop_cpu)                /* stop processing events? */
+        break;
+    }
 
-if (sim_clock_queue == QUEUE_LIST_END) {                /* queue empty? */
-    sim_interval = noqueue_time = NOQUEUE_WAIT;         /* flag queue empty */
+if (sim_clock_queue_head () == NULL) {                  /* queue empty? */
     sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d\n", sim_interval);
     }
 else
-    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d(%s)\n", sim_interval, sim_uname(sim_clock_queue));
+    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d(%s)\n", sim_interval, sim_uname(sim_clock_queue_head ()));
 
 if ((reason == SCPE_OK) && stop_cpu) {
     stop_cpu = false;
@@ -10168,40 +10119,13 @@ return _sim_activate (uptr, event_time);
 
 t_stat _sim_activate (UNIT *uptr, int32_t event_time)
 {
-UNIT *cptr, *prvptr;
-int32_t accum;
-
 if (aio_main_thread()) {
     if (sim_is_active (uptr))                               /* already active? */
         return SCPE_OK;
-    update_sim_time();                                      /* update sim time */
 
     sim_debug (SIM_DBG_ACTIVATE, &sim_scp_dev, "Activating %s delay=%d\n", sim_uname (uptr), event_time);
 
-    prvptr = NULL;
-    accum = 0;
-    for (cptr = sim_clock_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-        if (event_time < (accum + cptr->time))
-            break;
-        accum = accum + cptr->time;
-        prvptr = cptr;
-        }
-    if (prvptr == NULL) {                                   /* insert at head */
-        cptr = uptr->next = sim_clock_queue;
-        sim_clock_queue = uptr;
-        }
-    else {
-        cptr = uptr->next = prvptr->next;                   /* insert at prvptr */
-        prvptr->next = uptr;
-        }
-    uptr->time = event_time - accum;
-    if (cptr != QUEUE_LIST_END)
-        cptr->time = cptr->time - uptr->time;
-    sim_interval = sim_clock_queue->time;
-    if (sim_event_shadow_on) {
-        sim_event_shadow_activate (uptr, sim_vm_time, event_time);
-        sim_event_shadow_check ("_sim_activate");
-        }
+    sim_equeue_insert (uptr, event_time);
     }
 else
     sim_aio_activate(_sim_activate, uptr, event_time);
@@ -10319,7 +10243,6 @@ return sim_timer_activate_after (uptr, usec_delay);
 
 t_stat sim_cancel (UNIT *uptr)
 {
-UNIT *cptr, *nptr;
 t_stat cancel_status;
 
 aio_in_main_thread(uptr);
@@ -10332,40 +10255,13 @@ if (uptr->dynflags & UNIT_TMR_UNIT) {
     }
 AIO_CANCEL(uptr);
 sim_aio_update_queue();
-if (sim_clock_queue == QUEUE_LIST_END)
+if (sim_clock_queue_head () == NULL)
     return SCPE_OK;
 if (!sim_is_active (uptr))
     return SCPE_OK;
-update_sim_time();                                      /* update sim time */
 sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Canceling Event for %s\n", sim_uname(uptr));
-nptr = QUEUE_LIST_END;
-
-if (sim_clock_queue == uptr) {
-    nptr = sim_clock_queue = uptr->next;
-    uptr->next = NULL;                                  /* hygiene */
-    }
-else {
-    for (cptr = sim_clock_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-        if (cptr->next == uptr) {
-            nptr = cptr->next = uptr->next;
-            uptr->next = NULL;                          /* hygiene */
-            break;                                      /* end queue scan */
-            }
-        }
-    }
-if (nptr != QUEUE_LIST_END)
-    nptr->time += (uptr->next) ? 0 : uptr->time;
-if (!uptr->next)
-    uptr->time = 0;
+(void)sim_equeue_remove (uptr);
 uptr->usecs_remaining = 0;
-if (sim_clock_queue != QUEUE_LIST_END)
-    sim_interval = sim_clock_queue->time;
-else
-    sim_interval = noqueue_time = NOQUEUE_WAIT;
-if (sim_event_shadow_on) {
-    sim_event_shadow_remove (uptr);
-    sim_event_shadow_check ("sim_cancel");
-    }
 if (uptr->next) {
     sim_printf ("Cancel failed for %s\n", sim_uname(uptr));
     if (sim_deb)
@@ -10373,6 +10269,16 @@ if (uptr->next) {
     abort ();
     }
 return SCPE_OK;
+}
+
+/* sim_cancel_all_events - cancel (dequeue) every queued event */
+
+void sim_cancel_all_events (void)
+{
+UNIT *uptr;
+
+while ((uptr = sim_clock_queue_head ()) != NULL)
+    sim_cancel (uptr);
 }
 
 /* sim_is_active - test for entry in queue
@@ -10400,21 +10306,11 @@ bool sim_is_active(UNIT *uptr)
 
 int32_t _sim_activate_queue_time (UNIT *uptr)
 {
-UNIT *cptr;
-int32_t accum;
+double remaining;
 
-accum = 0;
-for (cptr = sim_clock_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-    if (cptr == sim_clock_queue) {
-        if (sim_interval > 0)
-            accum = accum + sim_interval;
-        }
-    else
-        accum = accum + cptr->time;
-    if (cptr == uptr)
-        return accum + 1;
-    }
-return 0;
+if (!sim_equeue_remaining (uptr, &remaining))
+    return 0;
+return ((remaining > 0.0) ? (int32_t)remaining : 0) + 1;       /* overdue counts as due now */
 }
 
 int32_t _sim_activate_time (UNIT *uptr)
@@ -10439,26 +10335,11 @@ return _sim_activate_time (uptr);
 
 double sim_activate_time_usecs (UNIT *uptr)
 {
-UNIT *cptr;
-int32_t accum;
 double result;
 
 aio_in_main_thread(uptr);
-result = sim_timer_activate_time_usecs (uptr);
-if (result >= 0)
-    return result;
-accum = 0;
-for (cptr = sim_clock_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-    if (cptr == sim_clock_queue) {
-        if (sim_interval > 0)
-            accum = accum + sim_interval;
-        }
-    else
-        accum = accum + cptr->time;
-    if (cptr == uptr)
-        return 1.0 + uptr->usecs_remaining + ((1000000.0 * accum) / sim_timer_inst_per_sec ());
-    }
-return 0.0;
+result = sim_timer_activate_time_usecs (uptr);          /* handles every active UNIT, queued or not */
+return (result >= 0) ? result : 0.0;                    /* negative: not active */
 }
 
 /* sim_gtime - return global time
@@ -10471,32 +10352,12 @@ return 0.0;
 
 double sim_gtime (void)
 {
-if (aio_main_thread()) {
-    update_sim_time();
-    }
-return sim_vm_time;
+return sim_equeue_time ();
 }
 
 uint32_t sim_grtime (void)
 {
-update_sim_time();
-return sim_rtime;
-}
-
-/* Compute the instruction burst until the next event fires on sim_clock_queue or the maximum burst until the
- * next periodic check (noqueue_time).
- */
-void update_sim_time(void)
-{
-    int32_t remaining_burst = (sim_clock_queue == QUEUE_LIST_END) ? noqueue_time : sim_clock_queue->time;
-
-    sim_vm_time = sim_vm_time + (remaining_burst - sim_interval);
-    sim_rtime = sim_rtime + ((uint32_t)(remaining_burst - sim_interval));
-
-    if (sim_clock_queue == QUEUE_LIST_END)
-        noqueue_time = sim_interval;
-    else
-        sim_clock_queue->time = sim_interval;
+return sim_equeue_rtime ();
 }
 
 /* sim_qcount - return queue entry count
@@ -10508,13 +10369,7 @@ void update_sim_time(void)
 
 int32_t sim_qcount (void)
 {
-int32_t cnt;
-UNIT *uptr;
-
-cnt = 0;
-for (uptr = sim_clock_queue; uptr != QUEUE_LIST_END; uptr = uptr->next)
-    cnt++;
-return cnt;
+return (int32_t)sim_equeue_count ();
 }
 
 /* Message Text */
@@ -11819,10 +11674,8 @@ sim_set_deb_switches (SWMASK ('F'));
 sim_scp_dev.dctrl = 0xFFFFFFFF;
 
 /* reset queue */
-while (sim_clock_queue != QUEUE_LIST_END)
-    sim_cancel (sim_clock_queue);
-sim_vm_time = sim_rtime = 0;
-noqueue_time = sim_interval = 0;
+sim_cancel_all_events ();
+sim_equeue_reset ();
 
 /* queue test unit events */
 for (i = 0; i < dptr->numunits; i++) {
@@ -11839,13 +11692,13 @@ for (i = 0; i < dptr->numunits; i++) {
         return sim_messagef (SCPE_IERR, "sim_activate_time() unexpected result for unit %d: %d\n", i, t);
     }
 sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_interval, sim_gtime ());
-/* check test unit events with negative sim_interval */
+/* check test unit events with negative sim_interval: all are overdue, so all are due now */
 sim_interval = -((int32_t)dptr->numunits);
 sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_interval, sim_gtime ());
 for (i = 0; i < dptr->numunits; i++) {
     int32_t t = sim_activate_time (&dptr->units[i]);
 
-    if (t != (int32_t)(i + 1))
+    if (t != 1)
         return sim_messagef (SCPE_IERR, "sim_activate_time() unexpected result for unit %d: %d\n", i, t);
     }
 r = sim_process_event ();
@@ -11875,8 +11728,9 @@ for (i = 0, active = 0; i < dptr->numunits; i++) {
     }
 if (active != dptr->numunits)
     return sim_messagef (SCPE_IERR, "unexpected count %d of active/queued units - expected %d\n", active, (int)dptr->numunits);
-/* advance sim_interval by an amount that should leave one event queued next time */
-sim_interval = -((int32_t)dptr->numunits - 1);
+/* advance sim_interval by an amount that should leave one event queued next time: the events are
+   due 1, 2, ... numunits instructions from now, and this advances time to numunits - 1 */
+sim_interval = -((int32_t)dptr->numunits - 2);
 r = sim_process_event ();
 if (r != SCPE_OK)
     return sim_messagef (SCPE_IERR, "sim_process_event() unexpected result: %s\n", sim_error_text (r));
@@ -11952,7 +11806,7 @@ char gbuf[CBUFSIZE];
 
 GET_SWITCHES (cptr);                        /* get switches */
 saved_switches |= sim_switches;
-if (sim_vm_time != 0.0)
+if (sim_gtime () != 0.0)
     return sim_messagef (SCPE_UNK, "Library tests can only be performed before any other commands are processed.\n");
 sim_switches = 0;
 detach_all (0, 0);                          /* Assure that all units are unattached */

@@ -202,14 +202,7 @@ static void unbind_hooks(UNIT *uptr)
 /* Add an event, creating the heap on first use and doubling it when full. */
 static void wallclock_insert(const SIM_UNIT_EVENT *ev)
 {
-    if (wallclock_heap == NULL)
-        wallclock_heap = sim_event_heap(WALLCLOCK_INITIAL_CAPACITY);
-
-    if (!sim_event_insert(wallclock_heap, ev)) {
-        /* Full. Doubling always leaves room, so the retry cannot fail. */
-        wallclock_heap = sim_event_heap_resize(wallclock_heap, wallclock_heap->capacity * 2);
-        (void)sim_event_insert(wallclock_heap, ev);
-    }
+    wallclock_heap = sim_event_heap_add(wallclock_heap, ev, WALLCLOCK_INITIAL_CAPACITY);
 }
 
 /* Time the poll UNIT to the earliest pending event, or stop it when the queue
