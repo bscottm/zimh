@@ -95,18 +95,15 @@ static t_stat clock_svc(UNIT *uptr)
 }
 
 /* Move scripted host time forward, with the instructions a simulator running
- * at INST_PER_SEC would execute meanwhile. Those instructions are banked in
- * the simulation time and the countdown is left exactly expired (not negative,
- * which would send sim_process_event down its catch-up path), so the next
- * sim_process_event() runs whatever has come due. */
+ * at INST_PER_SEC would execute meanwhile. The countdown is then left expired
+ * (as a CPU leaves it when it forces an event check), so the next
+ * sim_process_event() runs the earliest event even when it is not yet due. */
 static void advance_host_msec(uint64_t msec)
 {
     host_msec += msec;
     sim_interval = sim_interval - (int32_t)(msec * (uint64_t)(INST_PER_SEC / 1000.0));
-    (void)sim_gtime();
-    sim_interval = 0;
-    if (sim_clock_queue != QUEUE_LIST_END)
-        sim_clock_queue->time = 0;
+    if (sim_interval > 0)
+        sim_interval = 0;
 }
 
 /* Give the poll timing a measured rate of INST_PER_SEC: arm the poll, run
@@ -184,8 +181,7 @@ static int teardown_wallclock_fixture(void **state)
     (void)state;
 
     sim_wallclock_shutdown();
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel(sim_clock_queue);
+    sim_cancel_all_events();
     sim_register_clock_unit_tmr(NULL, 0);
     sim_is_running = false;
     sim_time_reset_test_hooks();
@@ -234,6 +230,21 @@ static char *show_wallclock_queue(void)
     text = read_stream_text(stream);
     fclose(stream);
     return text;
+}
+
+/* An instruction-queue event's wait in microseconds comes from how far off it
+ * is and the execution rate (10000 instructions/second here). */
+static void test_activate_time_usecs_uses_execution_rate(void **state)
+{
+    UNIT *uptr = &fixture->target_units[0];
+
+    (void)state;
+
+    assert_int_equal(sim_activate(uptr, 1000), SCPE_OK);
+    assert_float_equal(sim_activate_time_usecs(uptr), 1.0e6 * 1000.0 / INST_PER_SEC, 1.0);
+
+    sim_interval -= 5000; /* overdue: due now */
+    assert_float_equal(sim_activate_time_usecs(uptr), 0.0, 0.0);
 }
 
 /* Delays no longer than one host sleep interval are not worth queueing. */
@@ -821,6 +832,7 @@ int main(void)
 #    define WALLCLOCK_TEST(name)                                                                                       \
         cmocka_unit_test_setup_teardown(name, setup_wallclock_fixture, teardown_wallclock_fixture)
         WALLCLOCK_TEST(test_schedule_declines_short_delay),
+        WALLCLOCK_TEST(test_activate_time_usecs_uses_execution_rate),
         WALLCLOCK_TEST(test_schedule_queues_long_delay),
         WALLCLOCK_TEST(test_cancel_removes_only_event),
         WALLCLOCK_TEST(test_cancel_without_event_is_harmless),

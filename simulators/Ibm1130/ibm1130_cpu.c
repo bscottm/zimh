@@ -478,12 +478,14 @@ static const char *xio_funcs[] = {
 static int32_t ibm1130_qcount (void)
 {
     int32_t i, cnt;
-    UNIT *uptr;
+    UNIT *queued[64];
+    size_t n, queued_count;
     DEVICE *dptr;
 
     cnt = 0;
-    for (uptr = sim_clock_queue; uptr != QUEUE_LIST_END; uptr = uptr->next) {
-        dptr = find_dev_from_unit (uptr);
+    queued_count = sim_clock_queue_units (queued, sizeof (queued) / sizeof (queued[0]));
+    for (n = 0; n < queued_count; n++) {
+        dptr = find_dev_from_unit (queued[n]);
         for (i=0; sim_devices[i]; i++)
             if (dptr == sim_devices[i]) {
                 cnt++;
@@ -560,7 +562,7 @@ t_stat sim_instr (void)
 #endif /* ifdef  GUI_SUPPORT     */
 
         if (sim_interval <= 0) {            /* any events timed out? */
-            if (sim_clock_queue != QUEUE_LIST_END) {
+            if (sim_clock_queue_head() != NULL) {
                 if ((status = sim_process_event()) != 0)
                     reason = simh_status_to_stopcode(status);
 
