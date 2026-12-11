@@ -70,7 +70,11 @@ corrected within one burst.
    change. Defining `sim_interval()` as a function-like macro makes the
    compiler find every unconverted use. The common idioms can be scripted;
    I7000 (about 165 references) and kx10 (58) need hand review.
-2. Move clock-queue head tracking behind the API.
+2. Move clock-queue head tracking behind the API. Do this *after*
+   `projects/clock_queue_heap.md`: with absolute-keyed events the head's
+   distance is derived rather than stored, which removes the `sim_interval`
+   / `update_sim_time()` coupling this step would otherwise have to work
+   around.
 3. Add the async cap.
 4. Optionally let `sim_wallclock_schedule` clamp the burst directly, which
    would make the poll UNIT in `wallclock.c` unnecessary.

@@ -218,6 +218,7 @@
 #include "sim_video.h"
 #include "sim_sock.h"
 #include "sim_frontpanel.h"
+#include "simevents/sim_event_shadow.h"
 #include "zimh_version.h"
 #include <ctype.h>
 #include <inttypes.h>
@@ -2634,6 +2635,7 @@ sim_interval = 0;
 sim_vm_time = sim_rtime = 0;
 noqueue_time = 0;
 sim_clock_queue = QUEUE_LIST_END;
+sim_event_shadow_init ();                               /* checking aid, off unless asked for */
 sim_is_running = false;
 sim_log = NULL;
 if (sim_emax <= 0)
@@ -10055,9 +10057,13 @@ sim_processing_event = true;
 /* was supposed to fire and advance it from there until things   */
 /* have caught up.                                               */
 if (sim_interval < 0) {
+    double vm_before = sim_vm_time;
+
     sim_interval_catchup = sim_interval;
     sim_interval = 0;
     update_sim_time();                          /* update sim time */
+    if (sim_event_shadow_on)
+        sim_event_shadow_shift (sim_vm_time - vm_before);
     sim_debug (SIM_DBG_EVENT_NEG, &sim_scp_dev, "Processing event for %s with sim_interval = %d, event time = %.0f\n",
         sim_uname (sim_clock_queue), sim_interval_catchup, sim_gtime ());
     if (sim_clock_queue->next != QUEUE_LIST_END)
@@ -10065,6 +10071,8 @@ if (sim_interval < 0) {
             sim_uname (sim_clock_queue->next), sim_clock_queue->next->time);
     sim_vm_time -= sim_clock_queue->time;
     sim_rtime -= sim_clock_queue->time;
+    if (sim_event_shadow_on)
+        sim_event_shadow_shift (-(double)sim_clock_queue->time);
     }
 else
     sim_interval_catchup = 0;
@@ -10073,6 +10081,10 @@ do {
     sim_clock_queue = uptr->next;                       /* remove first */
     uptr->next = NULL;                                  /* hygiene */
     uptr->time = 0;
+    if (sim_event_shadow_on) {
+        sim_event_shadow_remove (uptr);
+        sim_event_shadow_check ("sim_process_event");
+        }
     if (sim_clock_queue != QUEUE_LIST_END) {
         if (sim_interval_catchup < 0)
             sim_interval = -sim_interval_catchup;
@@ -10093,10 +10105,13 @@ do {
             reason = SCPE_OK;
         }
     AIO_EVENT_COMPLETE(uptr, reason);
-    if (sim_interval_catchup < -1) {
+    if ((sim_interval_catchup < -1) &&                  /* still catching up and */
+        (sim_clock_queue != QUEUE_LIST_END)) {          /* an event remains? */
         sim_interval_catchup += sim_clock_queue->time;
         sim_vm_time += sim_clock_queue->time;
         sim_rtime += sim_clock_queue->time;
+        if (sim_event_shadow_on)
+            sim_event_shadow_shift ((double)sim_clock_queue->time);
         }
     else
         sim_interval_catchup = 0;
@@ -10183,6 +10198,10 @@ if (aio_main_thread()) {
     if (cptr != QUEUE_LIST_END)
         cptr->time = cptr->time - uptr->time;
     sim_interval = sim_clock_queue->time;
+    if (sim_event_shadow_on) {
+        sim_event_shadow_activate (uptr, sim_vm_time, event_time);
+        sim_event_shadow_check ("_sim_activate");
+        }
     }
 else
     sim_aio_activate(_sim_activate, uptr, event_time);
@@ -10343,6 +10362,10 @@ if (sim_clock_queue != QUEUE_LIST_END)
     sim_interval = sim_clock_queue->time;
 else
     sim_interval = noqueue_time = NOQUEUE_WAIT;
+if (sim_event_shadow_on) {
+    sim_event_shadow_remove (uptr);
+    sim_event_shadow_check ("sim_cancel");
+    }
 if (uptr->next) {
     sim_printf ("Cancel failed for %s\n", sim_uname(uptr));
     if (sim_deb)
