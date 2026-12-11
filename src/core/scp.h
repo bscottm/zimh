@@ -155,6 +155,9 @@ t_stat sim_run_boot_prep (int32_t flag);
 double sim_gtime (void);
 uint32_t sim_grtime (void);
 int32_t sim_qcount (void);
+UNIT *sim_clock_queue_head (void);                      /* earliest queued UNIT, or NULL if none */
+size_t sim_clock_queue_units (UNIT **units, size_t max);/* queued UNITs in due order; returns count */
+void sim_cancel_all_events (void);                      /* cancel every queued UNIT */
 t_stat assign_device (DEVICE *dptr, const char *cptr);
 t_stat deassign_device (DEVICE *dptr);
 t_stat reset_all (uint32_t start_device);
@@ -277,7 +280,6 @@ extern char *sim_deb_buffer;                            /* debug memory buffer *
 extern size_t sim_debug_buffer_offset;                  /* debug memory buffer insertion offset */
 extern size_t sim_debug_buffer_inuse;                   /* debug memory buffer inuse count */
 extern struct timespec sim_deb_basetime;                /* debug base time for relative time output */
-extern UNIT *sim_clock_queue;
 extern volatile bool sim_is_running;
 extern bool sim_processing_event;                       /* Called from sim_process_event */
 extern char *sim_prompt;                                /* prompt string */

@@ -153,8 +153,7 @@ static int teardown_sim_timer_fixture (void **state)
 {
     (void)state;
 
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel (sim_clock_queue);
+    sim_cancel_all_events ();
     sim_time_reset_test_hooks ();
     return 0;
 }
@@ -864,7 +863,7 @@ static void test_sim_timer_activate_after_rejects_negative_delay (void **state)
     assert_non_null (strstr (text, "TMR0"));
     assert_non_null (strstr (debug_text, "negative delay"));
     assert_false (sim_is_active (&fixture->target_unit));
-    assert_ptr_equal (sim_clock_queue, QUEUE_LIST_END);
+    assert_null (sim_clock_queue_head ());
     assert_int_equal (sim_interval, 1234);
 
     fclose (debug_stream);
@@ -892,7 +891,7 @@ static void test_sim_activate_after_d_rejects_negative_delay (void **state)
     assert_int_equal (SCPE_BARE_STATUS (context.status), SCPE_IERR);
     assert_non_null (strstr (text, "Negative timer activation delay"));
     assert_false (sim_is_active (&fixture->target_unit));
-    assert_ptr_equal (sim_clock_queue, QUEUE_LIST_END);
+    assert_null (sim_clock_queue_head ());
     assert_int_equal (sim_interval, 4321);
 
     free (text);
@@ -1000,7 +999,7 @@ static void test_sim_cancel_delegates_registered_clock_unit (void **state)
 
     assert_false (sim_timer_is_active (&fixture->clock_unit));
     assert_false (sim_is_active (&sim_timer_units[0]));
-    assert_ptr_equal (sim_clock_queue, QUEUE_LIST_END);
+    assert_null (sim_clock_queue_head ());
 }
 
 /* Verify a stale timer-unit marker is reported instead of being silently

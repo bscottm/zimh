@@ -74,6 +74,7 @@
 #include "sim_time.h"
 #include "sim_timer_internal.h"
 #include "sim_types.h"
+#include "simevents/sim_event_queue.h"
 #include "simevents/sim_wallclock.h"
 
 // Note: sim_platform.h -> sim_defs.h -> windows.h. Do not move.
@@ -421,8 +422,7 @@ void sim_timer_reset_test_state(void)
 {
     int tmr;
 
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel(sim_clock_queue);
+    sim_cancel_all_events();
     for (tmr = 0; tmr <= SIM_NTIMERS; ++tmr)
         sim_timer_free_unit_name(&sim_timer_units[tmr]);
     sim_timer_free_unit_name(&sim_stop_unit);
@@ -433,7 +433,7 @@ void sim_timer_reset_test_state(void)
     memset(&sim_stop_unit, 0, sizeof(sim_stop_unit));
     memset(&sim_internal_timer_unit, 0, sizeof(sim_internal_timer_unit));
     memset(&sim_throttle_unit, 0, sizeof(sim_throttle_unit));
-    sim_interval = 0;
+    sim_eventq_reset();
     sim_wallclock_init();
     sim_idle_enab = false;
     /* Moved: sim_idle_wait initialized in sim_aio.c */
@@ -826,8 +826,7 @@ bool sim_timer_init(void)
 
     sim_debug(DBG_TRC, &sim_timer_dev, "sim_timer_init()\n");
     /* Clear the event queue before initializing the timer subsystem */
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel(sim_clock_queue);
+    sim_cancel_all_events();
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         RTC *rtc = &rtcs[tmr];
 
@@ -1396,15 +1395,15 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
         return false;
     }
     if ((!sim_idle_enab) ||                              /* idling disabled */
-        (sim_clock_queue == QUEUE_LIST_END) ||           /* or clock queue empty? */
-        ((sim_clock_queue != QUEUE_LIST_END) &&          /* or clock queue not empty */
-         ((sim_clock_queue->flags & UNIT_IDLE) == 0)) || /*   and event not idle-able? */
+        (sim_clock_queue_head() == NULL) ||              /* or clock queue empty? */
+        ((sim_clock_queue_head() != NULL) &&             /* or clock queue not empty */
+         ((sim_clock_queue_head()->flags & UNIT_IDLE) == 0)) || /* and event not idle-able? */
         (rtc->elapsed < sim_idle_stable)) {              /* or calibrated timer not stable? */
         sim_debug(DBG_IDL, &sim_timer_dev, "Can't idle: %s - elapsed: %d and %d/%d\n",
                   !sim_idle_enab ? "idle disabled"
                                  : ((rtc->elapsed < sim_idle_stable)
                                         ? "not stable"
-                                        : ((sim_clock_queue != QUEUE_LIST_END) ? sim_uname(sim_clock_queue) : "")),
+                                        : ((sim_clock_queue_head() != NULL) ? sim_uname(sim_clock_queue_head()) : "")),
                   rtc->elapsed, rtc->ticks, rtc->hz);
         sim_interval -= sin_cyc;
         return false;
@@ -1466,12 +1465,12 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
                   "waiting too long: w_ms=%d usecs, w_idle=%d usecs, sim_interval=%d, rtc->currd=%d\n", w_ms, w_idle,
                   sim_interval, rtc->currd);
     in_nowait = false;
-    if (sim_clock_queue == QUEUE_LIST_END)
+    if (sim_clock_queue_head() == NULL)
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event in %d %s\n", w_ms, sim_interval,
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event on %s in %d %s\n", w_ms,
-                  sim_uname(sim_clock_queue), sim_interval, sim_vm_interval_units);
+                  sim_uname(sim_clock_queue_head()), sim_interval, sim_vm_interval_units);
     cyc_since_idle = sim_gtime() - sim_idle_end_time; /* time since prior idle */
     act_ms = sim_idle_ms_sleep(w_ms);                 /* wait */
     rtc->clock_time_idled += act_ms;
@@ -1482,12 +1481,12 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
         act_cyc -= (int32_t)cyc_since_idle; /* account for cycles executed */
     sim_interval = sim_interval - act_cyc;  /* count down sim_interval to reflect idle period */
     sim_idle_end_time = sim_gtime();        /* save idle completed time */
-    if (sim_clock_queue == QUEUE_LIST_END)
+    if (sim_clock_queue_head() == NULL)
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event in %d %s\n", act_ms, sim_interval,
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event on %s in %d %s\n", act_ms,
-                  sim_uname(sim_clock_queue), sim_interval, sim_vm_interval_units);
+                  sim_uname(sim_clock_queue_head()), sim_interval, sim_vm_interval_units);
     return true;
 }
 
@@ -2377,8 +2376,7 @@ void sim_stop_timer_services(void)
     sim_debug(DBG_TRC, &sim_timer_dev, "sim_stop_timer_services(sim_interval=%d, sim_calb_tmr=%d)\n", sim_interval,
               sim_calb_tmr);
 
-    if (sim_interval < 0)
-        sim_interval = 0; /* No catching up after stopping */
+    sim_eventq_clamp_interval(); /* No catching up after stopping */
 
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         int32_t accum;
@@ -3021,8 +3019,7 @@ void sim_timer_precalibrate_execution_rate(void)
     if (cmd == NULL)
         return;
     sim_run_boot_prep(RU_GO);
-    while (sim_clock_queue != QUEUE_LIST_END)
-        sim_cancel(sim_clock_queue);
+    sim_cancel_all_events();
     while (*cmd)
         exdep_cmd(EX_D, *(cmd++));
     sim_switches = saved_switches;

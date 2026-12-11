@@ -141,6 +141,19 @@ size_t sim_event_count(const SIM_EVENT_HEAP *h)
     return h->last;
 }
 
+SIM_EVENT_HEAP *sim_event_heap_add(SIM_EVENT_HEAP *h, const SIM_UNIT_EVENT *ev, size_t initial_capacity)
+{
+    if (h == NULL)
+        h = sim_event_heap(initial_capacity);
+
+    if (!sim_event_insert(h, ev)) {
+        /* Full. Doubling always leaves room, so the retry cannot fail. */
+        h = sim_event_heap_resize(h, h->capacity * 2);
+        (void)sim_event_insert(h, ev);
+    }
+    return h;
+}
+
 bool sim_event_insert(SIM_EVENT_HEAP *h, const SIM_UNIT_EVENT *ev)
 {
     size_t i;

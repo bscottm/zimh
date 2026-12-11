@@ -2690,8 +2690,8 @@ for ( ;; ) {
             /* allow potentially pending I/O (console output,
                or other devices) to complete before taking
                the appropriate halt action */
-            while ((sim_clock_queue != QUEUE_LIST_END) &&
-                   ((sim_clock_queue->flags & UNIT_IDLE) == 0)) {
+            while ((sim_clock_queue_head () != NULL) &&
+                   ((sim_clock_queue_head ()->flags & UNIT_IDLE) == 0)) {
                 sim_interval = 0;
                 temp = sim_process_event ();
                 if (temp)

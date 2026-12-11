@@ -491,6 +491,27 @@ static void test_resize_shrink_limits(void **state)
     sim_dispose_event_heap(smaller);
 }
 
+/* sim_event_heap_add creates the heap on first use and doubles it when full,
+ * keeping equal-time events in insertion order. */
+static void test_heap_add_creates_and_grows(void **state)
+{
+    SIM_EVENT_HEAP *h = NULL;
+
+    (void)state;
+
+    for (int i = 0; i < 9; i++) {
+        SIM_UNIT_EVENT ev = make_event((size_t)i, 5.0);
+
+        h = sim_event_heap_add(h, &ev, 2);
+        assert_non_null(h);
+    }
+    assert_int_equal(sim_event_count(h), 9);
+    assert_int_equal(h->capacity, 16); /* 2, then 4, 8, 16 */
+    for (int i = 0; i < 9; i++)
+        pop_expect(h, (size_t)i, 5.0);
+    sim_dispose_event_heap(h);
+}
+
 /* Equal-time ordering survives a resize (the sequence counter is kept). */
 static void test_resize_keeps_fifo_order(void **state)
 {
@@ -534,6 +555,7 @@ int main(void)
         cmocka_unit_test_setup(test_resize_grow_preserves_events, setup_units),
         cmocka_unit_test_setup(test_resize_shrink_limits, setup_units),
         cmocka_unit_test_setup(test_resize_keeps_fifo_order, setup_units),
+        cmocka_unit_test_setup(test_heap_add_creates_and_grows, setup_units),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);
