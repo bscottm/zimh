@@ -1,5 +1,15 @@
 # AIO/DIO Unification
 
+> **Update.** Part of this has been done as step 4 of
+> `projects/clock_queue_heap.md`: `UNIT::a_next`, `a_is_queued`,
+> `a_event_time`, `a_activate_call`, `sim_asynch_queue`, `aio_init_unit` and the
+> lock-free stack are gone. Cross-thread posts now wait in a small mutex-guarded
+> queue of by-value records (`src/runtime/sim_aio.c`), and a UNIT on the
+> instruction queue is marked by `UNIT::event_queued`. References below to those
+> names describe the code as it was; the slices that remove `SIM_ASYNCH_IO`
+> itself, and `UNIT::next` (still the link of the coscheduled-clock lists), are
+> not done.
+
 ## Problem
 
 `SIM_ASYNCH_IO` is a compile-time macro that decides, once and for all at

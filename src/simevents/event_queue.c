@@ -67,8 +67,8 @@ void sim_eventq_insert(UNIT *uptr, int32_t delay)
     ev.due_time = now + (double)delay;
     queue = sim_event_heap_add(queue, &ev, EVENTQ_INITIAL_CAPACITY);
 
-    uptr->next = QUEUE_LIST_END; /* marks it as queued; not a link */
-    uptr->time = delay;          /* how long it was queued for, for display */
+    uptr->event_queued = true;
+    uptr->time = delay; /* how long it was queued for, for display */
     if (sim_pending_event(queue)->unit == uptr)
         arm(now);
 }
@@ -84,7 +84,7 @@ bool sim_eventq_remove(UNIT *uptr)
     if (!sim_event_cancel(queue, uptr, NULL))
         return false;
 
-    uptr->next = NULL;
+    uptr->event_queued = false;
     uptr->time = 0;
     if (was_head)
         arm(now);
@@ -102,7 +102,7 @@ UNIT *sim_eventq_pop_due(void)
 
     (void)sim_pop_event(queue, &ev);
     uptr = ev.unit;
-    uptr->next = NULL;
+    uptr->event_queued = false;
     uptr->time = 0;
     arm(now);
     return uptr;

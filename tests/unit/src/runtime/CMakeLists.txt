@@ -11,6 +11,7 @@ add_unit_test(unit-sim-aio
     SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_aio.c
     INCLUDES
+        ${SIMH_SOURCE_ROOT}
         ${PROJECT_SOURCE_DIR}/tests/unit/support
     USES_AIO
 )
