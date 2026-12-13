@@ -34,6 +34,14 @@
 #include "test_simh_personality.h"
 #include "test_support.h"
 
+#if defined(CMOCKA_VERSION_MAJOR) && CMOCKA_VERSION_MAJOR >= 2
+#    define sim_assert_int_in_range(val, min, max) assert_int_in_range((val), (min), (max))
+#    define sim_assert_uint_in_range(val, min, max) assert_uint_in_range((val), (min), (max))
+#else
+#    define sim_assert_int_in_range(val, min, max) assert_in_range((val), (min), (max))
+#    define sim_assert_uint_in_range(val, min, max) assert_in_range((val), (min), (max))
+#endif
+
 #define NUM_TARGET_UNITS 40
 #define BASE_MSEC 1024000u /* 1024.0 s: exactly representable as a double */
 #define BASE_SECS 1024.0
@@ -289,7 +297,7 @@ static void test_schedule_queues_long_delay(void **state)
     /* The poll fires 5ms (half the idle interval) before the event is due:
        0.495s * 10000 instructions/s. */
     assert_true(sim_is_active(poll_unit()));
-    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
 }
 
 /* Cancelling removes the event, clears the hooks and stops the poll UNIT. */
@@ -343,7 +351,7 @@ static void test_cancel_retimes_poll_for_new_root(void **state)
     schedule_ok(early, 500000.0);
     schedule_ok(late, 1000000.0);
     early_poll = sim_activate_time(poll_unit());
-    assert_int_in_range(early_poll, 4949, 4953);
+    sim_assert_int_in_range(early_poll, 4949, 4953);
 
     assert_int_equal(sim_cancel(late), SCPE_OK);
     assert_int_equal(sim_activate_time(poll_unit()), early_poll);
@@ -351,7 +359,7 @@ static void test_cancel_retimes_poll_for_new_root(void **state)
     schedule_ok(late, 1000000.0);
     assert_int_equal(sim_cancel(early), SCPE_OK);
     assert_true(sim_is_active(late));
-    assert_int_in_range(sim_activate_time(poll_unit()), 9949, 9953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 9949, 9953);
 }
 
 /* If the next event is already inside the lookahead window when the poll is
@@ -370,7 +378,7 @@ static void test_poll_retimed_inside_lookahead_fires_next_instruction(void **sta
     assert_int_equal(sim_cancel(first), SCPE_OK);
 
     assert_true(sim_is_active(poll_unit()));
-    assert_int_in_range(sim_activate_time(poll_unit()), 1, 3);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 1, 3);
 }
 
 /* A new event that is earlier than the root pulls the poll UNIT forward. */
@@ -379,12 +387,12 @@ static void test_schedule_earlier_event_retimes_poll(void **state)
     (void)state;
 
     schedule_ok(&fixture->target_units[0], 1000000.0);
-    assert_int_in_range(sim_activate_time(poll_unit()), 9949, 9953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 9949, 9953);
     schedule_ok(&fixture->target_units[1], 500000.0);
-    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
     /* A later event does not move it. */
     schedule_ok(&fixture->target_units[2], 2000000.0);
-    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
 }
 
 /* The poll UNIT activates events that are due and releases their hooks. */
@@ -421,9 +429,9 @@ static void test_poll_activates_nearly_due_event_with_remainder(void **state)
 
     assert_int_equal(sim_process_event(), SCPE_OK);
 
-    assert_int_equal(service_calls, 0);                   /* not serviced yet... */
-    assert_true(sim_is_active(uptr));                     /* ...but on the normal queue */
-    assert_int_in_range(sim_activate_time(uptr), 19, 23); /* 0.002s * 10000 */
+    assert_int_equal(service_calls, 0);                       /* not serviced yet... */
+    assert_true(sim_is_active(uptr));                         /* ...but on the normal queue */
+    sim_assert_int_in_range(sim_activate_time(uptr), 19, 23); /* 0.002s * 10000 */
     assert_false(sim_is_active(poll_unit()));
 }
 
@@ -443,7 +451,7 @@ static void test_poll_rearms_when_nothing_due(void **state)
     assert_int_equal(service_calls, 0);
     assert_true(sim_wallclock_find(uptr, &ev));
     assert_true(sim_is_active(poll_unit()));
-    assert_int_in_range(sim_activate_time(poll_unit()), 949, 953); /* 0.095s */
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 949, 953); /* 0.095s */
 }
 
 /* Before the execution rate has been measured, the poll runs often rather
@@ -455,7 +463,7 @@ static void test_unmeasured_rate_polls_every_thousand_instructions(void **state)
     sim_wallclock_shutdown(); /* forgets the measured rate */
     schedule_ok(&fixture->target_units[5], 500000.0);
 
-    assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
 }
 
 /* If instructions did not execute while host time passed, there is no usable
@@ -467,7 +475,7 @@ static void test_no_instructions_executed_leaves_rate_unmeasured(void **state)
     host_msec += 1; /* time passes, nothing executes */
     schedule_ok(&fixture->target_units[5], 8000000.0);
 
-    assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 999, 1002);
 }
 
 /* A calibrated rate far above what the simulator is really achieving (as
@@ -481,11 +489,11 @@ static void test_measured_rate_overrides_overestimated_calibration(void **state)
     assert_float_equal(sim_timer_inst_per_sec(), 100.0 * INST_PER_SEC, 0.001);
 
     schedule_ok(&fixture->target_units[5], 500000.0);
-    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
 
     advance_host_msec(498); /* 2ms early, inside the 5ms lookahead */
     assert_int_equal(sim_process_event(), SCPE_OK);
-    assert_int_in_range(sim_activate_time(&fixture->target_units[5]), 19, 23);
+    sim_assert_int_in_range(sim_activate_time(&fixture->target_units[5]), 19, 23);
 }
 
 /* When calibration says the simulator is slower than measured, the lower
@@ -497,7 +505,7 @@ static void test_lower_calibrated_rate_is_used(void **state)
     rtcs[0].currd /= 2; /* calibration claims 5,000 inst/s */
     schedule_ok(&fixture->target_units[5], 500000.0);
 
-    assert_int_in_range(sim_activate_time(poll_unit()), 2474, 2478);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 2474, 2478);
 }
 
 /* With no calibrated rate at all, the measured rate is used. */
@@ -509,7 +517,7 @@ static void test_measured_rate_used_without_calibration(void **state)
     assert_float_equal(sim_timer_inst_per_sec(), 0.0, 0.001);
     schedule_ok(&fixture->target_units[5], 500000.0);
 
-    assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
+    sim_assert_int_in_range(sim_activate_time(poll_unit()), 4949, 4953);
 }
 
 /* Several due events fire in due-time order, whatever order they were
@@ -627,7 +635,7 @@ static void test_activate_after_uses_wallclock_queue(void **state)
 
     assert_true(sim_wallclock_find(uptr, &ev));
     assert_true(sim_is_active(uptr));
-    assert_int_in_range(sim_activate_time(uptr), 4999, 5003);
+    sim_assert_int_in_range(sim_activate_time(uptr), 4999, 5003);
     assert_true(sim_timer_activate_time_usecs(uptr) > 499990.0);
     assert_true(sim_timer_activate_time_usecs(uptr) < 500010.0);
 }
@@ -653,8 +661,8 @@ static void test_shutdown_migrates_events(void **state)
     assert_null(second->a_is_active);
     assert_true(sim_is_active(first));
     assert_true(sim_is_active(second));
-    assert_int_in_range(sim_activate_time(first), 4999, 5003);
-    assert_int_in_range(sim_activate_time(second), 9999, 10003);
+    sim_assert_int_in_range(sim_activate_time(first), 4999, 5003);
+    sim_assert_int_in_range(sim_activate_time(second), 9999, 10003);
 }
 
 /* Shutdown bounds absurdly long delays to the largest instruction count. */
