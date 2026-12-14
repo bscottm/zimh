@@ -16,12 +16,12 @@
 #define EVENTQ_INITIAL_CAPACITY 64
 
 static SIM_EVENT_HEAP *queue; /* Pending events, or NULL before the first */
-static double burst_end;      /* Time at which sim_interval reaches zero */
+static double burst_end;      /* Time at which the burst count reaches zero */
 static uint32_t rtime_offset; /* Added to the low 32 bits of time */
 
 double sim_eventq_time(void)
 {
-    return burst_end - (double)sim_interval;
+    return burst_end - (double)sim_burst_count_;
 }
 
 uint32_t sim_eventq_rtime(void)
@@ -36,7 +36,7 @@ static void arm(double now)
     const SIM_UNIT_EVENT *head = (queue != NULL) ? sim_pending_event(queue) : NULL;
 
     burst_end = (head != NULL) ? head->due_time : now + NOQUEUE_WAIT;
-    sim_interval = (int32_t)(burst_end - now);
+    sim_burst_count_ = (int32_t)(burst_end - now);
 }
 
 void sim_eventq_reset(void)
@@ -45,7 +45,7 @@ void sim_eventq_reset(void)
     queue = NULL;
     burst_end = 0.0;
     rtime_offset = 0;
-    sim_interval = 0;
+    sim_burst_count_ = 0;
 }
 
 void sim_eventq_set_time(double now, uint32_t rtime)
@@ -108,7 +108,7 @@ UNIT *sim_eventq_pop_due(void)
     return uptr;
 }
 
-void sim_eventq_idle_burst(void)
+void sim_eventq_rearm(void)
 {
     arm(sim_eventq_time());
 }
@@ -128,12 +128,15 @@ size_t sim_eventq_count(void)
     return (queue != NULL) ? sim_event_count(queue) : 0;
 }
 
-void sim_eventq_clamp_interval(void)
+void sim_burst_expire(void)
 {
-    if (sim_interval < 0) {
-        burst_end -= sim_interval; /* keeps time = burst_end - sim_interval */
-        sim_interval = 0;
-    }
+    burst_end -= sim_burst_count_; /* keeps time = burst_end - count */
+    sim_burst_count_ = 0;
+}
+
+void sim_event_execute_now(void)
+{
+    sim_burst_count_ = 0; /* time becomes burst_end: the earliest event's */
 }
 
 UNIT *sim_clock_queue_head(void)

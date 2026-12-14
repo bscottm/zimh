@@ -592,7 +592,7 @@ sim_instr(void)
         chan_proc();
         if (chwait != 0) {
             if (chan_active(chwait & 07)) {
-                sim_interval = 0;
+                sim_event_execute_now();
             } else {
                 if ((chwait & 040) == 0) {
                     BAR = caddr[chwait & 07];
@@ -604,7 +604,7 @@ sim_instr(void)
             }
         }
 
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK) {
                 break;  /* process */
@@ -632,7 +632,7 @@ sim_instr(void)
                 goto check_prot;
             if (hst_lnt)        /* History enabled? */
                 hst[hst_p].inst[0] = op;
-            sim_interval -= 2;
+            sim_burst_consume(2);
             if ((op & WM) == 0) {
                 reason = STOP_NOWM;
                 goto check_prot;
@@ -644,7 +644,7 @@ sim_instr(void)
             temp = IAR + 5;     /* Save for intertupt routine */
             while(((br = FetchP(IAR)) & WM) == 0 && op_info != 0 && fault == 0) {
                  IAR++;
-                 sim_interval -= 2;
+                 sim_burst_consume(2);
                  if (hst_lnt)   /* History enabled? */
                      hst[hst_p].inst[i++] = br;
                  br &= 077;
@@ -705,7 +705,7 @@ sim_instr(void)
                              STAR += (s)?(99999 - a):a;
                              STAR += s;
                              STAR %= 100000;
-                             sim_interval -= 10;
+                             sim_burst_consume(10);
                          }
                          if (bbit)
                              STAR |= BBIT;
@@ -778,7 +778,7 @@ sim_instr(void)
                              STAR += (s)?(99999 - a):a;
                              STAR += s;
                              STAR %= 100000;
-                             sim_interval -= 10;
+                             sim_burst_consume(10);
                          }
                          if (bbit)
                              STAR |= BBIT;
@@ -852,7 +852,7 @@ sim_instr(void)
                                  a += ((M[ix+2] & 060) >> 4) * 4000;
                                  STAR += a;
                                  STAR %= 16000;
-                                 sim_interval -= 3;
+                                 sim_burst_consume(3);
                              }
                          }
                          if (op_info & O_C)
@@ -899,7 +899,7 @@ sim_instr(void)
                                  a += ((M[ix+2] & 060) >> 4) * 4000;
                                  STAR += a;
                                  STAR %= 16000;
-                                 sim_interval -= 3;
+                                 sim_burst_consume(3);
                              }
                          }
                          if (op_info & O_D)
@@ -1013,7 +1013,7 @@ sim_instr(void)
                             op = OP_NOP;
                             while(op_mod != 0 || chwait != 0) {
                                 while (chan_active(1) && reason == 0) {
-                                    sim_interval = 0;
+                                    sim_event_execute_now();
                                     reason = sim_process_event();
                                     chan_proc();
                                 }
@@ -1059,7 +1059,7 @@ sim_instr(void)
                                             io_flags |= (t << 3) | t;
                                         break;
                                 case SCPE_BUSY:
-                                        sim_interval = 0;
+                                        sim_event_execute_now();
                                         reason = sim_process_event();
                                         chan_proc();
                                         break;
@@ -1087,7 +1087,7 @@ sim_instr(void)
                             DAR = BAR;          /* Save for later */
                             ar = ReadP(AAR);
                             br = ReadP(BAR);
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             ix = (ar & 060) + (br & 060); /* Add zone */
                             ar = bcd_bin[br & 017] + bcd_bin[ar & 017];
                             cy = ar > 9;
@@ -1096,7 +1096,7 @@ sim_instr(void)
                             DownReg(BAR);
                             ar = ReadP(AAR);
                             br = ReadP(BAR);
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             ar = bcd_bin[br & 017] + bcd_bin[ar & 017] + cy;
                             cy = ar > 9;
                             WriteP(BAR, (br & (WM | 060)) | bin_bcd[ar]);
@@ -1104,7 +1104,7 @@ sim_instr(void)
                             DownReg(BAR);
                             ar = ReadP(AAR);
                             br = ReadP(BAR);
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             ix = (ar & 060) + (br & 060); /* Add zone */
                             ar = bcd_bin[br & 017] + bcd_bin[ar & 017] + cy;
                             if (ar > 9)
@@ -1116,7 +1116,7 @@ sim_instr(void)
                                 br = ReadP(BAR);
                                 ix = (br & 060) + 020;  /* Add zone */
                                 WriteP(BAR, (br & (WM|017)) | (ix & 060));
-                                sim_interval--;
+                                sim_burst_consume(1);
                             }
                             DownReg(BAR);
                             break;
@@ -1133,18 +1133,18 @@ sim_instr(void)
                             temp /= 10;
                             ch = bin_bcd[ch] | ((i & 014) << 2);
                             ReplaceMask(AAR, ch, 077);
-                            sim_interval--;
+                            sim_burst_consume(1);
                             DownReg(AAR);
                             ch = temp % 10;
                             temp /= 10;
                             ch = bin_bcd[ch];
                             ReplaceMask(AAR, ch, 077);
-                            sim_interval--;
+                            sim_burst_consume(1);
                             DownReg(AAR);
                             ch = temp;
                             ch = bin_bcd[ch] | ((i & 03) << 4);
                             ReplaceMask(AAR, ch, 077);
-                            sim_interval--;
+                            sim_burst_consume(1);
                             DownReg(AAR);
                             break;
                 default:
@@ -1482,14 +1482,14 @@ sim_instr(void)
                 br = ReadP(BAR) & WM;
                 STAR = BAR;
                 DownReg(BAR);
-                sim_interval -= 4;
+                sim_burst_consume(4);
                 while (1) {
                     WriteP(STAR, br | bin_bcd[bcd_bin[ar & 0xf]] | (ar & 060));
                     if (bcd_bin[ar & 0xf] != 0) /* Update zero flag */
                         zind = 0;
                     if (br & WM)
                         break;
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     if (ar & WM)
                         ar = 10|WM;
                     else {
@@ -1548,7 +1548,7 @@ sim_instr(void)
                 }
                 temp &= AMASK;
                 for(i = 0; i<= 4; i++) {
-                   sim_interval --;
+                   sim_burst_consume(1);
                    ch = temp % 10;
                    temp /= 10;
                    if (ch == 0)
@@ -1563,7 +1563,7 @@ sim_instr(void)
                 DownReg(AAR);
                 SetBit(BAR, WM);
                 DownReg(BAR);
-                sim_interval -= 4;
+                sim_burst_consume(4);
                 break;
 
             case OP_CWM:
@@ -1571,14 +1571,14 @@ sim_instr(void)
                 DownReg(AAR);
                 ClrBit(BAR, WM);
                 DownReg(BAR);
-                sim_interval -= 4;
+                sim_burst_consume(4);
                 break;
 
             case OP_CS:
                 /* Clear memory until BAR equal xxx99 */
                 do {
                     WriteP(BAR, 0);
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
                     if ((BAR & AMASK) == 0) {
                         if (CPU_MODEL == 1)
                            BAR = 15999;
@@ -1607,7 +1607,7 @@ sim_instr(void)
             case OP_NOP:
                 /* Skip until next word mark */
                 while((FetchP(IAR) & WM) == 0 && fault == 0) {
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
                     UpReg(IAR);
                 }
                 break;
@@ -1617,7 +1617,7 @@ sim_instr(void)
                 /* Set terminate to false */
                 sign = 1;
                 while(sign) {
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     ar = ReadP(AAR);
                     STAR = BAR;
                     br = ReadP(BAR);
@@ -1686,18 +1686,18 @@ sim_instr(void)
                 DownReg(AAR);
                 DownReg(BAR);
                 t = 1;                  /* Suppress zeros. */
-                sim_interval -= 4;
+                sim_burst_consume(4);
                 while ((ar & WM) == 0) { /* Copy record */
                     ar = ReadP(AAR);
                     WriteP(BAR, ar & 077);
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     DownReg(AAR);
                     DownReg(BAR);
                 }
                 /* Scan backward from end to Word Mark suppressing zeros */
                 UpReg(BAR);
                 br = ReadP(BAR);                /* Forward one */
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 while(1) {
                     ch = br & 077;
                     if (ch > 0 && ch < 10)
@@ -1720,7 +1720,7 @@ sim_instr(void)
                    /* scan digits until A or B word mark */
                     ar = ReadP(AAR);
                     br = ReadP(BAR);
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     sign = cmp_order[br & 077] - cmp_order[ar & 077];
                     if (sign > 0)
                         cind = 4;
@@ -1746,7 +1746,7 @@ sim_instr(void)
                 DownReg(AAR);
                 while(1) {
                     /* Scan digits until A or B word mark */
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     ZeroAddr(AAR);
                     br = ReadP(BAR);
                     DownReg(BAR);
@@ -1790,14 +1790,14 @@ sim_instr(void)
                                 /* 0x40 Ext latch */
                 ar = ReadP(AAR);
                 DownReg(AAR);
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 sign = (ar & 060) == 040;
                 ch = ar & 017;
                 /* First scan cycle */
                 while (1) {
                     br = ReadP(STAR = BAR);
                     DownReg(BAR);
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
                     if (cy & 0x40)
                         ch = br & 077;
                     switch (br & 077) {
@@ -1866,7 +1866,7 @@ sim_instr(void)
                  while (1) {
                      br = ReadP(STAR = BAR);
                      UpReg(BAR);
-                     sim_interval -= 2;
+                     sim_burst_consume(2);
                      ch = br & 077;
                      switch (ch) {
                      case 1: case 2: case 3: case 4: case 5:
@@ -1908,7 +1908,7 @@ sim_instr(void)
                  while(1) {
                      ch = ReadP(STAR = BAR) & 077;
                      DownReg(BAR);
-                     sim_interval -= 2;
+                     sim_burst_consume(2);
                      if (ch == 0) {
                         if (cy & 0x4) {
                             WriteP(STAR, CHR_STAR);     /* * */
@@ -2124,7 +2124,7 @@ sim_instr(void)
                 break;
 
             case OP_BCE:
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 cind = 2;       /* Set equal */
                 sign = cmp_order[ReadP(BAR) & ~WM] - cmp_order[op_mod];
                 if (sign > 0)
@@ -2137,14 +2137,14 @@ sim_instr(void)
                 break;
 
             case OP_BBE:
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 if (ReadP(BAR) & op_mod)
                     jump = 1;
                 DownReg(BAR);
                 break;
 
             case OP_BWE:
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 br = ReadP(BAR);
                 if (((op_mod & 01) && (br & WM)) ||
                     ((op_mod & 02) && (br & 060) == (op_mod & 060)))
@@ -2222,7 +2222,7 @@ sim_instr(void)
                    break;
 
                 while (chan_active(ch & 07) && reason == 0) {
-                    sim_interval = 0;
+                    sim_event_execute_now();
                     reason = sim_process_event();
                     chan_proc();
                 }
@@ -2356,7 +2356,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                 }
 
                 while (chan_active(ch & 07) && reason == 0) {
-                    sim_interval = 0;
+                    sim_event_execute_now();
                     reason = sim_process_event();
                     chan_proc();
                 }
@@ -2398,7 +2398,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                 if (CPU_MODEL == 1) {
                     chan_io_status[ch & 07] &= 0177;
                 }
-                sim_interval -= 100;
+                sim_burst_consume(100);
                 break;
 
             case OP_IO1:
@@ -2459,13 +2459,13 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         ar &= 057;
                     }
                     WriteP(BAR--, bin_bcd[bcd_bin[ar & 0xf]] | (ar & 060));
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     ar = ReadP(AAR);
                     DownReg(AAR);
                     WriteP(BAR--, bin_bcd[bcd_bin[ar & 0xf]] | (ar & (WM|060)));
                     /* Prepare to copy rest. */
                     br = ReadP(STAR = BAR--) & WM;
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     ar = ReadP(AAR);
                     DownReg(AAR);
                     while (1) {
@@ -2476,7 +2476,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                             break;
                         if (BAR == 279)    /* Stop at lower limit */
                             break;
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                         ar = ReadP(AAR);
                         DownReg(AAR);
                         br = ReadP(STAR = BAR--) & WM;
@@ -2498,7 +2498,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     br = ReadP(BAR--);
                     WriteP(AAR, bin_bcd[bcd_bin[br & 0xf]] | (br & (WM|060)));
                     DownReg(AAR);
-                    sim_interval -= 4;
+                    sim_burst_consume(4);
                     /* Copy digits until A or B word mark */
                     zind = 1;
                     ar = ReadP(STAR = AAR) & WM;
@@ -2510,7 +2510,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                             zind = 0;
                         if (br & WM || ar & WM || BAR == 279)
                             break;
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                         ar = ReadP(STAR = AAR) & WM;
                         DownReg(AAR);
                         br = ReadP(BAR--);
@@ -2539,7 +2539,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     temp += 10 * bcd_bin[br & 0xf];
                     if (sign)
                         temp = -temp;
-                    sim_interval -= 10;
+                    sim_burst_consume(10);
                     temp -= cy;
                     ar = ReadP(AAR);
                     DownReg(AAR);
@@ -2574,7 +2574,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                                 break;
                             if (BAR == 280)
                                 SetBit(BAR, WM);
-                            sim_interval -= 4;
+                            sim_burst_consume(4);
                             ar = ReadP(AAR);
                             DownReg(AAR);
                             br = ReadP(STAR = BAR--) & WM;
@@ -2585,7 +2585,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
 
                     if (temp > 0) {     /* Shift A */
                         while (temp-- > 0 && (ar & WM) == 0) {
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             ar = ReadP(AAR);
                             DownReg(AAR);
                         }
@@ -2599,7 +2599,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         while (temp++ < 0) {
                             if (br & WM || BAR == 279)
                                 break;
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             br = ReadP(BAR--);
                         }
                         if (br & WM && temp < 0) {
@@ -2609,7 +2609,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                                 cy = -cy;
                             WriteP(BAR--, bin_bcd[cy % 10] | ((qsign)? 040: 060));
                             WriteP(BAR--, bin_bcd[cy / 10] | WM);
-                            sim_interval -= 4;
+                            sim_burst_consume(4);
                             goto fcopy;
                         }
                         DAR = 297;
@@ -2636,7 +2636,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         sign ^= 1;      /* Change sign for subtract oper */
                     zind = 1;
                     DAR = BAR;
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
                     if ((ReadP(297) & 060) == 040)
                         sign ^= 1;
                     cy = sign;
@@ -2660,17 +2660,17 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         else {
                             ar = ReadP(AAR);
                             DownReg(AAR);
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                         }
                         br = ReadP(STAR = BAR--);
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                     }
 
                     /* If cy and qsign, tens-compliment result and flip sign */
                     if (sign && cy == 0) {
                         STAR = BAR = DAR;
                         br = ReadP(BAR--);
-                        sim_interval -= 2;
+                        sim_burst_consume(2);
                         if ((br & 060) == 040)
                             br |= 060;
                         else {
@@ -2689,7 +2689,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                             WriteP(STAR, (br & 0360) | ch);
                             if (br & WM)
                                break;
-                            sim_interval -= 2;
+                            sim_burst_consume(2);
                             br = ReadP(STAR = BAR--);
                         }
                     }
@@ -2705,7 +2705,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                             WriteP(STAR, (ar & 017) | (br & 060));
                             if (BAR == 279)
                                 break;
-                            sim_interval -= 4;
+                            sim_burst_consume(4);
                             br = ReadP(STAR = BAR--);
                             ar = ReadP(BAR);
                         }
@@ -2797,7 +2797,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                            break;
                         ar = ReadP(AAR);
                         DownReg(AAR);
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                     };
 
                     if (zind)
@@ -2825,7 +2825,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         if (br & WM || BAR == 279)
                            break;
                         br = ReadP(BAR--);
-                        sim_interval -= 2;
+                        sim_burst_consume(2);
                     };
                     SetBit(DAR+1, WM);
 
@@ -2869,13 +2869,13 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                                     break;
                                  ar = ReadP(AAR);
                                  DownReg(AAR);
-                                 sim_interval -= 4;
+                                 sim_burst_consume(4);
                              }
                              /* Add carry to next digit */
                              ch = bcd_bin[bx & 0xf] + cy;
                              if (ch != 0)       /* Clear zero */
                                  zind = 0;
-                             sim_interval -= 2;
+                             sim_burst_consume(2);
                              WriteP(BAR--, bin_bcd[ch] | (bx & WM));
                              br = ReadP(DAR);
                              ch = bcd_bin[br & 0xf];
@@ -2943,7 +2943,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                         br = ReadP(BAR--);
                         ar = ReadP(AAR);
                         DownReg(AAR);
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                     };
 
                     /* Are fractions same size? */
@@ -2966,12 +2966,12 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     br = ReadP(297);
                     /* Set sign */
                     WriteP(DAR--, (br & 060) | 10);
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
 
                     /* Zero remainder area */
                     for(i = 297 - BAR; i > 1; i--) {
                         WriteP(DAR--, 10);
-                        sim_interval -= 2;
+                        sim_burst_consume(2);
                     }
 
                     /* Save unit position */
@@ -2980,13 +2980,13 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     /* Copy accumulator to work */
                     BAR = 297;
                     br = ReadP(BAR--);
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
                     while(1) {
                         WriteP(DAR--, br & 017);
                         if (br & WM)
                            break;
                         br = ReadP(BAR--);
-                        sim_interval -= 2;
+                        sim_burst_consume(2);
                     }
 
                     /* Two extra zeros */
@@ -3022,7 +3022,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
 
                     /* Scan backward for word mark */
                     qsign = ReadP(BAR+1);
-                    sim_interval -= 2;
+                    sim_burst_consume(2);
 
                     /* Count number of leading zeros */
                     ix = 0;
@@ -3030,7 +3030,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     CAR = temp+1;               /* restore address */
                     while (CAR != 280) {
                         br = ReadP(CAR);
-                        sim_interval -= 2;
+                        sim_burst_consume(2);
                         if ((br & 017) != 10)
                            break;
                         CAR++;
@@ -3054,7 +3054,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                     while(BAR != 297 && CAR != DAR) {
                         WriteP(++BAR, br);
                         br = ReadP(++CAR) & 017;
-                        sim_interval -= 4;
+                        sim_burst_consume(4);
                     }
                     while(BAR != 297)
                         WriteP(++BAR, 10);
@@ -3164,7 +3164,7 @@ fprintf(stderr, "No device %d %d\n\r", ch, temp);
                 if (ch) {
                     /* Wait for channel idle before operate */
                     while (chan_active(ch & 07) && reason == 0) {
-                        sim_interval = 0;
+                        sim_event_execute_now();
                         reason = sim_process_event();
                         chan_proc();
                     }
@@ -3550,11 +3550,11 @@ int do_addint(int val) {
     cy = ch > 9;        /* Update carry */
     ch = bin_bcd[ch];
     WriteP(BAR--, WM | (br & 060) | ch);
-    sim_interval -= 2;
+    sim_burst_consume(2);
     if (sign && cy == 0) {
         BAR += 2;       /* Back up */
         br = ReadP(BAR);
-        sim_interval -= 2;
+        sim_burst_consume(2);
         if ((br & 060) == 040)
             br |= 060;
         else {
@@ -3567,7 +3567,7 @@ int do_addint(int val) {
         cy = ch > 9;    /* Update carry */
         ch = bin_bcd[ch];
         WriteP(BAR--, (br & 0360) | ch);
-        sim_interval -= 2;
+        sim_burst_consume(2);
         br = ReadP(BAR);
         ch = (9 - bcd_bin[br& 0xf]) + cy;
         cy = ch > 9;    /* Update carry */
@@ -3590,7 +3590,7 @@ t_stat do_addsub(int mode) {
     DAR = BAR;
     ar = ReadP(AAR);
     br = ReadP(STAR = BAR);
-    sim_interval -= 2;
+    sim_burst_consume(2);
     DownAddr(AAR);
     DownAddr(BAR);
     if (mode)   /* Subtraction */
@@ -3622,11 +3622,11 @@ t_stat do_addsub(int mode) {
         if (ar & WM)
             ar = WM|CHR_0;
         else {
-            sim_interval--;
+            sim_burst_consume(1);
             ar = ReadP(AAR);
             DownAddr(AAR);
         }
-        sim_interval--;
+        sim_burst_consume(1);
         br = ReadP(STAR = BAR);
         DownAddr(BAR);
         if (CPU_MODEL == 1) {
@@ -3640,7 +3640,7 @@ t_stat do_addsub(int mode) {
         STAR = BAR = DAR;
         br = ReadP(BAR);
         DownAddr(BAR);
-        sim_interval--;
+        sim_burst_consume(1);
         if ((br & 060) == 040)
             br |= 060;
         else {
@@ -3661,7 +3661,7 @@ t_stat do_addsub(int mode) {
                break;
             br = ReadP(STAR = BAR);
             DownAddr(BAR);
-            sim_interval--;
+            sim_burst_consume(1);
             if (CPU_MODEL == 1)
                 br &= WM|0xf;
         }
@@ -3691,7 +3691,7 @@ do_mult(void)
     /* Scan A for word mark setting B digits to zero */
     while (1) {
         WriteP(BAR, 10);
-        sim_interval -= 4;
+        sim_burst_consume(4);
         DownAddr(BAR);
         if (ar & WM)
             break;
@@ -3702,7 +3702,7 @@ do_mult(void)
     /* Skip last digit of product */
     WriteP(BAR, 10);
     DownAddr(BAR);
-    sim_interval -= 2;
+    sim_burst_consume(2);
     /* Check signs of B and A. */
     br = ReadP(BAR);
     /* Compute sign */
@@ -3733,13 +3733,13 @@ do_mult(void)
                     break;
                  ar = ReadP(AAR);
                  DownAddr(AAR);
-                 sim_interval -= 4;
+                 sim_burst_consume(4);
              }
              /* Add carry to next digit */
              ch = bcd_bin[br & 0xf] + cy;
              if (ch != 0)       /* Clear zero */
                  zind = 0;
-             sim_interval -= 2;
+             sim_burst_consume(2);
              WriteP(BAR, bin_bcd[ch] | (br & WM));
              DownAddr(BAR);
              br = ReadP(BAR);
@@ -3787,21 +3787,21 @@ do_divide(void)
             temp = 1;           /* Set last cycle */
         }
         while (1) {
-            sim_interval -= 4;
+            sim_burst_consume(4);
             t = bcd_bin[ar& 0xf];
             ch = ((qsign)?(9-t):t) + bcd_bin[br & 0xf] + cy;
             cy = ch > 9;        /* Update carry */
             ReplaceMask(BAR, bin_bcd[ch], 017);
             DownAddr(BAR);
             br = ReadP(BAR);
-            sim_interval -= 2;
+            sim_burst_consume(2);
             if (ar & WM) {
                 ch = qsign + bcd_bin[br & 0xf] + cy;
                 cy = ch > 9;    /* Update carry */
                 ReplaceMask(BAR, bin_bcd[ch], 017);
                 DownAddr(BAR);
                 br = ReadP(BAR);
-                sim_interval -= 2;
+                sim_burst_consume(2);
                 break;
             } else {
                 ar = ReadP(AAR);

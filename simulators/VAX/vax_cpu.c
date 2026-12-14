@@ -677,7 +677,7 @@ for ( ;; ) {
     fault_PC = PC;
     recqptr = 0;                                        /* clr recovery q */
     aio_check_event();                                  /* queue async events */
-    if (sim_interval <= 0) {                            /* chk clock queue */
+    if (sim_burst_expired()) {                            /* chk clock queue */
         temp = sim_process_event ();
         if (temp)
             ABORT (temp);
@@ -747,7 +747,7 @@ for ( ;; ) {
         ABORT (STOP_IBKPT);                             /* stop simulation */
         }
 
-    sim_interval = sim_interval - (1 + (extra_bytes>>5));/* count instr */
+    sim_burst_consume((1 + (extra_bytes>>5)));/* count instr */
     extra_bytes = 0;                                    /* digest string count */
     GET_ISTR (opc, L_BYTE);                             /* get opcode */
     if (opc == 0xFD) {                                  /* 2 byte op? */
@@ -2692,7 +2692,7 @@ for ( ;; ) {
                the appropriate halt action */
             while ((sim_clock_queue_head () != NULL) &&
                    ((sim_clock_queue_head ()->flags & UNIT_IDLE) == 0)) {
-                sim_interval = 0;
+                sim_event_execute_now();
                 temp = sim_process_event ();
                 if (temp)
                     ABORT (temp);

@@ -1203,7 +1203,7 @@ chan_fetch(int chan)
     uint16_t            loc;
     uint64_t            temp;
 
-    sim_interval--;
+    sim_burst_consume(1);
     loc = location[chan] & MEMMASK;
     if (dualcore)
         loc |= location[chan] & 0100000;
@@ -1221,7 +1221,7 @@ chan_fetch(int chan)
             caddr[chan] &= 0100000 | MEMMASK;
         else
             caddr[chan] &= MEMMASK;
-        sim_interval--;
+        sim_burst_consume(1);
     }
     /* Clear pending IO traps for channel */
     if (chan_dev.dctrl & (0x0100 << chan))

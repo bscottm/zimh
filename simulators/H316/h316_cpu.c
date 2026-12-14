@@ -443,7 +443,7 @@ reason = 0;
 
 while (reason == 0) {                                   /* loop until halted */
 
-if (sim_interval <= 0) {                                /* check clock queue */
+if (sim_burst_expired()) {                                /* check clock queue */
     if ((reason = sim_process_event ()))
         break;
     }
@@ -538,7 +538,7 @@ else {
     }
 
 dev_int = dev_int & ~INT_START;                         /* clr start button int */
-sim_interval = sim_interval - 1;
+sim_burst_consume(1);
 if (hst_lnt) {                                          /* instr hist? */
     hst_p = (hst_p + 1);                                /* next entry */
     if (hst_p >= hst_lnt)

@@ -1006,7 +1006,7 @@ static t_stat executeAnInstruction(void)
             /*
              * This was not really an instruction execution.
              */
-            sim_interval++;
+            sim_burst_refund(1);
             return SCPE_IBKPT;
           }
           break;
@@ -1809,7 +1809,7 @@ t_stat sim_instr(void)
   ExecutionStarted = true;
 
   while (reason == 0) {
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((reason = sim_process_event()) != 0)
         break;
     }
@@ -1818,7 +1818,7 @@ t_stat sim_instr(void)
       return SCPE_IBKPT;
 
     reason = executeAnInstruction();
-    sim_interval--;
+    sim_burst_consume(1);
 
     if (reason == SCPE_OK)
       if (sim_step && (--sim_step <= 0))

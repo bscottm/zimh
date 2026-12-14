@@ -749,8 +749,8 @@
 
 #define sim_idle(timer,decrement) \
           if (sim_idle (timer, decrement) == true     /* [workaround] idle the simulator; if idling occurred */ \
-            && sim_interval < 0)                      /* [workaround]   and the time interval is negative */ \
-              sim_interval = 0                        /* [workaround]     then reset it to zero */
+            && sim_burst_left() < 0)                      /* [workaround]   and the time interval is negative */ \
+              sim_burst_expire()                      /* [workaround]     then end the burst, keeping time */
 
 
 
@@ -1578,7 +1578,7 @@ if (abortval) {                                         /* if a microcode abort 
         cpu_base_changed = true;                        /* one or more base registers have changed */
         }
 
-    sim_interval = sim_interval - 1;                    /* count the execution cycle that aborted */
+    sim_burst_consume(1);                    /* count the execution cycle that aborted */
     }
 
 
@@ -1586,7 +1586,7 @@ if (abortval) {                                         /* if a microcode abort 
 
 while (status == SCPE_OK) {                             /* execute until simulator status prevents continuation */
 
-    if (sim_interval <= 0) {                            /* if an event timeout has expired */
+    if (sim_burst_expired()) {                            /* if an event timeout has expired */
         status = sim_process_event ();                  /*   then call the event service */
 
         if (status != SCPE_OK)                          /* if the service failed */
@@ -1613,7 +1613,7 @@ while (status == SCPE_OK) {                             /* execute until simulat
           && sim_brk_test (TO_PA (PBANK, P - 1 & LA_MASK),  /*   at the next location */
                            BP_EXEC)) {                      /*     to execute */
             status = STOP_BRKPNT;                           /*       then stop the simulation */
-            sim_interval = sim_interval + 1;                /*         and don't count the cycle */
+            sim_burst_refund(1);                /*         and don't count the cycle */
             }
 
         else {                                              /* otherwise execute the next instruction */
@@ -1730,7 +1730,7 @@ while (status == SCPE_OK) {                             /* execute until simulat
     else if (CPX2 & CPX2_IRQ_SET)                       /* otherwise if a halt-mode interrupt is pending */
         status = halt_mode_interrupt (device);          /*   then service it */
 
-    sim_interval = sim_interval - 1;                    /* count the execution cycle */
+    sim_burst_consume(1);                    /* count the execution cycle */
     }                                                   /*   and continue with the instruction loop */
 
 
@@ -4161,7 +4161,7 @@ if (CPX2 & cpx2_RUNSWCH) {                              /* if the RUN switch is 
         }
 
     cpu_micro_state = running;                          /* start the micromachine */
-    sim_interval = sim_interval + 1;                    /* don't count this cycle against a STEP count */
+    sim_burst_refund(1);                    /* don't count this cycle against a STEP count */
 
     if (cpu_power_state == power_returning) {           /* if power is returning after a failure */
         if (CPX2 & cpx2_INHPFARS)                       /*   then if auto-restart is inhibited */

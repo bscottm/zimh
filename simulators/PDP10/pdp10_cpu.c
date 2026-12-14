@@ -713,7 +713,7 @@ pager_PC = PC;                                          /* update pager PC */
 pager_tc = false;                                       /* not in trap cycle */
 pflgs = 0;                                              /* not in PXCT */
 xct_cnt = 0;                                            /* count XCT's */
-if (sim_interval <= 0) {                                /* check clock queue */
+if (sim_burst_expired()) {                                /* check clock queue */
     /* make sure all useful state is in simh registers while processing events */
     saved_PC = pager_PC & AMASK;                        /* failing instr PC */
     set_ac_display (ac_cur);                            /* set up AC display */
@@ -809,8 +809,8 @@ if (qintr) {
         pi_eval ();                                     /* eval pi system */
         }
     pager_pi = false;                                   /* end of sequence */
-    if (sim_interval)                                   /* charge for instr */
-        sim_interval--;
+    if (sim_burst_left())                                   /* charge for instr */
+        sim_burst_consume(1);
     continue;
     }                                                   /* end if interrupt */
 
@@ -845,7 +845,7 @@ else {
 
     inst = Read (pager_PC = PC, MM_CUR);                /* get instruction */
     INCPC;
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
     }
 
 its_2pr = its_1pr;                                      /* save 1-proc flag */
@@ -2091,13 +2091,13 @@ int32_t test_int (void)
 {
 int32_t t;
 
-if (sim_interval <= 0) {                                /* check queue */
+if (sim_burst_expired()) {                                /* check queue */
     if ((t = sim_process_event ()))                     /* IO event? */
         return t;
     if (pi_eval ())                                     /* interrupt? */
         return (INTERRUPT);
     }
-else sim_interval--;                                    /* count clock */
+else sim_burst_consume(1);                                    /* count clock */
 return 0;
 }
 

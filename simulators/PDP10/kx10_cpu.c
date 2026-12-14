@@ -1658,13 +1658,13 @@ static t_stat dev_pag(uint32_t dev, uint64 *data) {
         case 0:  /* Clear page tables, reload from 71 & 72 */
                  for (i = 0; i < 512; i++)
                     e_tlb[i] = u_tlb[i] = 0;
-                 sim_interval--;
+                 sim_burst_consume(1);
                  res = M[071];
                  mon_base_reg = (res & 03777) << 9;
                  ac_stack = (res >> 9) & 0760;
                  user_base_reg = (res >> 9) & 03777000;
                  user_limit = page_limit[(res >> 30) & 07];
-                 sim_interval--;
+                 sim_burst_consume(1);
                  pur = M[072];
                  break;
 
@@ -1880,7 +1880,7 @@ load_tlb(int uf, int page, int wr)
         dbr = (uf)? ((page & 0400) ? dbr2 : dbr1) :
                     ((page & 0400) ? dbr3 : dbr4) ;
         pg = (page & 0377) >> 2;   /* 2 1024 word page entries */
-        sim_interval--;
+        sim_burst_consume(1);
         data = M[dbr + pg];
         if ((page & 02) == 0)
             data &= ~(0020000LL << 18);
@@ -1941,7 +1941,7 @@ load_tlb(int uf, int page, int wr)
 
         /* Get segment pointer */
         /* And save it */
-        sim_interval--;
+        sim_burst_consume(1);
         if (uf)
            data = M[ub_ptr + 0540];
         else
@@ -1962,7 +1962,7 @@ sect_loop:
 
        case 2:      /* Shared page */
             acc_bits &= (data >> 18) & RMASK;
-            sim_interval--;
+            sim_burst_consume(1);
             index = data & RMASK;
             data = M[index + (spt & PG_MASK)];
             break;
@@ -1970,7 +1970,7 @@ sect_loop:
        case 3:      /* Indirect page */
             acc_bits &= (data >> 18) & RMASK;
             index = (data >> 18) & PG_IDX;
-            sim_interval--;
+            sim_burst_consume(1);
             if (index != 0) {
                 fault_data = 037LL << 30 | BIT8 |
                           ((data & ((PG_IDX << 18)|RMASK)) + (spt & PG_MASK));
@@ -1984,7 +1984,7 @@ sect_loop:
                 return 0;
             }
             pg = data & PG_PAG;
-            sim_interval--;
+            sim_burst_consume(1);
             data = M[(pg << 9) | index];
             goto sect_loop;
         }
@@ -1997,7 +1997,7 @@ sect_loop:
 
         /* Update CST entry if needed */
         if ((cst & PG_MASK)) {
-            sim_interval--;
+            sim_burst_consume(1);
             cst_val = M[(cst & PG_MASK) + pg];
             if ((cst_val & PG_AGE) == 0) {
                 fault_data = 0;
@@ -2008,7 +2008,7 @@ sect_loop:
         }
 
         /* Get address of page */
-        sim_interval--;
+        sim_burst_consume(1);
         data = M[(pg << 9) | page];
 pg_loop:
 
@@ -2027,7 +2027,7 @@ pg_loop:
 
         case 2:      /* Shared page */
              acc_bits &= (data >> 18) & RMASK;
-             sim_interval--;
+             sim_burst_consume(1);
              index = data & RMASK;
              data = M[index + (spt & PG_MASK)];
              break;
@@ -2035,7 +2035,7 @@ pg_loop:
         case 3:      /* Indirect page */
              acc_bits &= (data >> 18) & RMASK;
              index = (data >> 18) & PG_IDX;
-             sim_interval--;
+             sim_burst_consume(1);
              data = M[(data & RMASK) + (spt & PG_MASK)];
              if ((data & PG_STG) != 0) {
                  fault_data = 0;
@@ -2043,7 +2043,7 @@ pg_loop:
                  return 0;
              }
              pg = data & RMASK;
-             sim_interval--;
+             sim_burst_consume(1);
              data = M[(pg << 9) | index];
              goto pg_loop;
         }
@@ -2058,7 +2058,7 @@ pg_loop:
         /* Check outside of memory */
         /* Update CST entry if needed */
         if ((cst & PG_MASK)) {
-           sim_interval--;
+           sim_burst_consume(1);
            cst_val = M[(cst & PG_MASK) + pg];
            if ((cst_val  & PG_AGE) == 0) {
                fault_data = 0;
@@ -2100,7 +2100,7 @@ pg_loop:
     } else {
 
        /* Map the page */
-       sim_interval--;
+       sim_burst_consume(1);
        if (uf) {
            data = M[ub_ptr + (page >> 1)];
            u_tlb[page & 01776] = (uint32_t)(RMASK & (data >> 18));
@@ -2203,7 +2203,7 @@ static int page_lookup(t_addr addr, int flag, t_addr *loc, int wr, int cur_conte
         if ((cst & PG_MASK)) {
            uint64 cst_val;
            int  pg = data & 03777;
-           sim_interval--;
+           sim_burst_consume(1);
            cst_val = M[(cst & PG_MASK) + pg];
            M[(cst & PG_MASK) + pg] = (cst_msk & cst_val) | cst_dat | 1;
         }
@@ -2313,7 +2313,7 @@ int Mem_read(int flag, int cur_context, int fetch, int mod) {
         }
         if (sim_brk_summ && sim_brk_test(addr, SWMASK('R')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         MB = M[addr];
         modify = mod;
         last_addr = addr;
@@ -2359,7 +2359,7 @@ int Mem_write(int flag, int cur_context) {
         }
         if (sim_brk_summ && sim_brk_test(addr, SWMASK('W')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         M[addr] = MB;
         UPDATE_MI(addr);
     }
@@ -2381,7 +2381,7 @@ load_tlb(int uf, int page, int wr)
         dbr = (uf)? ((page & 0400) ? dbr2 : dbr1) :
                     ((page & 0400) ? dbr3 : dbr4) ;
         pg = (page & 0377) >> 2;   /* 2 1024 word page entries */
-        sim_interval--;
+        sim_burst_consume(1);
         data = M[dbr + pg];
         if ((page & 02) == 0)
             data &= ~0160000000000LL;
@@ -2446,7 +2446,7 @@ load_tlb(int uf, int page, int wr)
         /* And save it */
         if (QKLB)
             base = 0540 + (sect & 037);
-        sim_interval--;
+        sim_burst_consume(1);
         if (uf)
            data = M[ub_ptr + base];
         else
@@ -2467,7 +2467,7 @@ sect_loop:
 
        case 2:      /* Shared page */
             acc_bits &= (data >> 18) & RMASK;
-            sim_interval--;
+            sim_burst_consume(1);
             index = data & RMASK;
             data = M[index + (spt & PG_MASK)];
             break;
@@ -2475,7 +2475,7 @@ sect_loop:
        case 3:      /* Indirect page */
             acc_bits &= (data >> 18) & RMASK;
             index = (data >> 18) & PG_IDX;
-            sim_interval--;
+            sim_burst_consume(1);
             data = M[(data & RMASK) + (spt & PG_MASK)];
             if ((data & PG_STG) != 0) {
                 fault_data = 0;
@@ -2483,7 +2483,7 @@ sect_loop:
                 return 0;
             }
             pg = data & PG_PAG;
-            sim_interval--;
+            sim_burst_consume(1);
             data = M[(pg << 9) + index];
             goto sect_loop;
         }
@@ -2496,7 +2496,7 @@ sect_loop:
 
         /* Update CST entry if needed */
         if ((cst & PG_MASK)) {
-            sim_interval--;
+            sim_burst_consume(1);
             cst_val = M[(cst & PG_MASK) + pg];
             if ((cst_val & PG_AGE) == 0) {
                 fault_data = 0;
@@ -2507,7 +2507,7 @@ sect_loop:
         }
 
         /* Get address of page */
-        sim_interval--;
+        sim_burst_consume(1);
         data = M[(pg << 9) | page];
 pg_loop:
 
@@ -2526,7 +2526,7 @@ pg_loop:
 
         case 2:      /* Shared page */
              acc_bits &= (data >> 18) & RMASK;
-             sim_interval--;
+             sim_burst_consume(1);
              index = data & RMASK;
              data = M[index + (spt & PG_MASK)];
              break;
@@ -2534,7 +2534,7 @@ pg_loop:
         case 3:      /* Indirect page */
              acc_bits &= (data >> 18) & RMASK;
              index = (data >> 18) & PG_IDX;
-             sim_interval--;
+             sim_burst_consume(1);
              data = M[(data & RMASK) + (spt & PG_MASK)];
              if ((data & PG_STG) != 0) {
                  fault_data = 0;
@@ -2542,7 +2542,7 @@ pg_loop:
                  return 0;
              }
              pg = data & RMASK;
-             sim_interval--;
+             sim_burst_consume(1);
              data = M[(pg << 9) + index];
              goto pg_loop;
         }
@@ -2557,7 +2557,7 @@ pg_loop:
         /* Check outside of memory */
         /* Update CST entry if needed */
         if ((cst & PG_MASK)) {
-           sim_interval--;
+           sim_burst_consume(1);
            cst_val = M[(cst & PG_MASK) + pg];
            if ((cst_val  & PG_AGE) == 0) {
                fault_data = 0;
@@ -2604,7 +2604,7 @@ pg_loop:
     } else {
 
        /* Map the page */
-       sim_interval--;
+       sim_burst_consume(1);
        if (uf) {
            data = M[ub_ptr + (page >> 1)];
            u_tlb[page & 01776] = (uint32_t)(RMASK & (data >> 18));
@@ -2739,7 +2739,7 @@ static int page_lookup(t_addr addr, int flag, t_addr *loc, int wr, int cur_conte
         if ((cst & PG_MASK)) {
            uint64 cst_val;
            int  pg = data & 017777;
-           sim_interval--;
+           sim_burst_consume(1);
            cst_val = M[(cst & PG_MASK) + pg];
            M[(cst & PG_MASK) + pg] = (cst_msk & cst_val) | cst_dat | 1;
         }
@@ -2861,7 +2861,7 @@ int Mem_read(int flag, int cur_context, int fetch, int mod) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         MB = M[addr];
         modify = mod;
         last_addr = addr;
@@ -2914,7 +2914,7 @@ int Mem_write(int flag, int cur_context) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         M[addr] = MB;
         UPDATE_MI(addr);
     }
@@ -3131,7 +3131,7 @@ load_tlb(int uf, int page)
         }
     }
     /* Map the page */
-    sim_interval--;
+    sim_burst_consume(1);
     if (base) {
         data = M[eb_ptr + (page >> 1)];
         e_tlb[page & 0776] = RMASK & (data >> 18);
@@ -3277,7 +3277,7 @@ int Mem_read(int flag, int cur_context, int fetch, int mod) {
                     MB = FM[fm_sel|AB];
                 } else {
                     MB = M[ub_ptr + ac_stack + AB];
-                    --sim_interval;
+                    sim_burst_consume(1);
                 }
                 if (fetch == 0 && hst_lnt) {
                     hst[hst_p].mb = MB;
@@ -3298,7 +3298,7 @@ read:
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         MB = M[addr];
         modify = mod;
         last_addr = addr;
@@ -3353,7 +3353,7 @@ write:
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
             watch_stop = 1;
-         sim_interval--;
+         sim_burst_consume(1);
         M[addr] = MB;
         UPDATE_MI(addr);
     }
@@ -3385,7 +3385,7 @@ static int its_load_tlb(uint32_t reg, int page, uint32_t *tlb) {
         check_apr_irq();
         return 1;
     }
-    sim_interval--;
+    sim_burst_consume(1);
     data = M[entry];
     if (page & 1) {
         data &= ~036000LL;
@@ -3582,7 +3582,7 @@ static int Mem_read_its(int flag, int cur_context, int fetch, int mod) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         MB = M[addr];
         last_addr = addr;
         modify = mod;
@@ -3649,7 +3649,7 @@ static int Mem_write_its(int flag, int cur_context) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         M[addr] = MB;
         UPDATE_MI(addr);
     }
@@ -3761,7 +3761,7 @@ lookup:
             goto fault_bbn;
         }
         base = user_base_reg;
-        sim_interval--;
+        sim_burst_consume(1);
         tlb_data = u_tlb[page];
     } else {
         /* 000 - 077 resident map */
@@ -3776,7 +3776,7 @@ lookup:
              base = mon_base_reg;
         else
              base = 03000;
-        sim_interval--;
+        sim_burst_consume(1);
         tlb_data = e_tlb[page];
     }
     if (tlb_data != 0) {
@@ -3799,7 +3799,7 @@ access:
     /* Map the page */
     match = 0;
     while (!match) {
-        sim_interval--;
+        sim_burst_consume(1);
         data = M[base + map];
 
         switch ((data >> 34) & 03) {
@@ -3864,7 +3864,7 @@ access:
         goto fault_bbn;
     }
     /* Update CST */
-    sim_interval--;
+    sim_burst_consume(1);
     data = M[04000 + (tlb_data & 03777)];
     if ((data & 00700000000000LL) == 0) {
         fault_data = 0100000 >> ((data >> 31) & 03);
@@ -3947,7 +3947,7 @@ static int Mem_read_bbn(int flag, int cur_context, int fetch, int mod) {
     }
     if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
         watch_stop = 1;
-    sim_interval--;
+    sim_burst_consume(1);
     MB = M[addr];
     last_addr = addr;
     modify = mod;
@@ -3994,7 +3994,7 @@ static int Mem_write_bbn(int flag, int cur_context) {
     }
     if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
         watch_stop = 1;
-    sim_interval--;
+    sim_burst_consume(1);
     M[addr] = MB;
     UPDATE_MI(addr);
     return 0;
@@ -4063,7 +4063,7 @@ static int Mem_read_waits(int flag, int cur_context, int fetch, int mod) {
     }
     if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
         watch_stop = 1;
-    sim_interval--;
+    sim_burst_consume(1);
     MB = M[addr];
     modify = mod;
     last_addr = addr;
@@ -4106,7 +4106,7 @@ static int Mem_write_waits(int flag, int cur_context) {
     }
     if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
         watch_stop = 1;
-    sim_interval--;
+    sim_burst_consume(1);
     M[addr] = MB;
     UPDATE_MI(addr);
     return 0;
@@ -4157,7 +4157,7 @@ static int Mem_read_ka(int flag, int cur_context, int fetch, int mod) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('R')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         MB = M[addr];
     }
     if (fetch == 0 && hst_lnt) {
@@ -4188,7 +4188,7 @@ static int Mem_write_ka(int flag, int cur_context) {
         }
         if (sim_brk_summ && sim_brk_test(AB, SWMASK('W')))
             watch_stop = 1;
-        sim_interval--;
+        sim_burst_consume(1);
         M[addr] = MB;
     }
     UPDATE_MI(addr);
@@ -4327,7 +4327,7 @@ int Mem_read(int flag, int cur_context, int fetch, int mod) {
 
     t_addr addr = AB;
 
-    sim_interval--;
+    sim_burst_consume(1);
     if (AB < 020) {
         MB = get_reg(AB);
     } else {
@@ -4358,7 +4358,7 @@ int Mem_read(int flag, int cur_context, int fetch, int mod) {
 int Mem_write(int flag, int cur_context) {
     t_addr addr = AB;
 
-    sim_interval--;
+    sim_burst_consume(1);
     if (AB < 020) {
         set_reg(AB, MB);
     } else {
@@ -4397,7 +4397,7 @@ int Mem_read_nopage(void) {
         check_apr_irq();
         return 1;
     }
-    sim_interval--;
+    sim_burst_consume(1);
     MB = M[AB];
     UPDATE_MI(AB);
     return 0;
@@ -4422,7 +4422,7 @@ int Mem_write_nopage(void) {
         check_apr_irq();
         return 1;
     }
-    sim_interval--;
+    sim_burst_consume(1);
     M[AB] = MB;
     UPDATE_MI(AB);
     return 0;
@@ -4547,7 +4547,7 @@ if ((reason = build_dev_tab ()) != SCPE_OK)            /* build, chk dib_tab */
 
    while ( reason == 0) {                                /* loop until ABORT */
       aio_check_event();                                 /* queue async events */
-      if (sim_interval <= 0) {                           /* check clock queue */
+      if (sim_burst_expired()) {                           /* check clock queue */
          if ((reason = sim_process_event()) != SCPE_OK) {/* error?  stop sim */
 #if ITS
              if (QITS)
@@ -4845,7 +4845,8 @@ in_loop:
          }
          /* Handle events during a indirect loop */
          aio_check_event();                                 /* queue async events */
-         if (--sim_interval <= 0) {
+         sim_burst_consume(1);
+         if (sim_burst_expired()) {
               if ((reason = sim_process_event()) != SCPE_OK) {
                   return reason;
               }
@@ -8436,7 +8437,7 @@ mul_done:
 #endif
               do {
                   aio_check_event();                  /* queue async events */
-                  if (sim_interval <= 0) {
+                  if (sim_burst_expired()) {
                       if ((reason = sim_process_event()) != SCPE_OK) {
                           f_pc_inh = 1;
                           set_reg(AC, AR);
@@ -11631,7 +11632,7 @@ its_wr:
                            set_reg(AC, AOB(AD));
                            do {
                                aio_check_event();              /* queue async events */
-                               if (sim_interval <= 0) {
+                               if (sim_burst_expired()) {
                                    if ((reason = sim_process_event()) != SCPE_OK) {
                                        f_pc_inh = 1;
                                        set_reg(AC, AR);
@@ -12350,7 +12351,7 @@ last:
         restore_pi_hold();
         pi_restore = 0;
     }
-    sim_interval--;
+    sim_burst_consume(1);
     if (f_load_pc && !pi_cycle && instr_count != 0 && --instr_count == 0) {
 #if ITS
         if (QITS)

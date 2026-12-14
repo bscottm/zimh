@@ -441,12 +441,12 @@ while (reason == 0) {                                   /* loop until stop */
         return STOP_ASTOP;
         }
 
-    if (sim_interval <= 0) {                            /* event queue? */
+    if (sim_burst_expired()) {                            /* event queue? */
         if ((reason = sim_process_event ()))            /* process */
             break;
         int_hireq = io_eval_int ();                     /* re-evaluate intr */
         }
-    sim_interval = sim_interval - 1;                    /* count down */
+    sim_burst_consume(1);                    /* count down */
 
     if (int_hireq < NO_INT) {                           /* interrupt req? */
         uint32_t sav_hi, vec, wd, op;
@@ -485,7 +485,7 @@ while (reason == 0) {                                   /* loop until stop */
         if (sim_brk_summ &&
             sim_brk_test (PC, SWMASK ('E'))) {          /* breakpoint? */
             reason = STOP_IBKPT;                        /* stop simulation */
-            sim_interval++;                             /* undo decrement */
+            sim_burst_refund(1);                             /* undo decrement */
             break;
             }
         if (PSW_QRX9 && (PC & PSW1_XA))                 /* S9 real ext && ext? */

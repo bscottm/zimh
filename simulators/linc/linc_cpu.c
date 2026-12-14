@@ -175,7 +175,7 @@ static void cpu_4ndxa(void)
 static void cpu_mem_read(void)
 {
   cpu_set_B(M[S & AMASK]);
-  sim_interval--;
+  sim_burst_consume(1);
   if (sim_brk_summ && sim_brk_test(S & AMASK, SWMASK('R')))
     stop_reason = STOP_RBKPT;
 }
@@ -189,7 +189,7 @@ static void cpu_mem_modify(void)
 
 static void cpu_mem_write(void)
 {
-  sim_interval--;
+  sim_burst_consume(1);
   cpu_mem_modify();
 }
 
@@ -314,7 +314,7 @@ static void cpu_sam(void)
   // 0-7 are pots, 10-17 are high speed inputs
   // i=0 wait 24 microseconds, i=1 do not wait
   if ((C & IMASK) == 0)
-    sim_interval -= 3;
+    sim_burst_consume(3);
   A = SAM[C03];
   if (A & 0200) /* One's complement +/-177. */
     A |= 07400;
@@ -797,16 +797,16 @@ t_stat cpu_do(void)
   cpu_insn();
   DO = 0;
 
-  sim_interval = 1;
+  sim_burst_set(1);
   /* Can not return from DO until the instruction is done,
      i.e. not paused. */
   while (paused) {
     aio_check_event();
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((stat = sim_process_event()) != SCPE_OK)
         return stat;
     }
-    sim_interval--;
+    sim_burst_consume(1);
   }
   return SCPE_OK;
 }
@@ -915,7 +915,7 @@ t_stat sim_instr(void)
 
   for (;;) {
     aio_check_event();
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((stat = sim_process_event()) != SCPE_OK)
         return stat;
     }
@@ -933,7 +933,7 @@ t_stat sim_instr(void)
     cpu_opr_restart();
 
     if (paused)
-      sim_interval--;
+      sim_burst_consume(1);
     else
       cpu_insn();
 

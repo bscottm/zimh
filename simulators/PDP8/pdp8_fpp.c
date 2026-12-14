@@ -749,9 +749,9 @@ do {                                                    /* repeat */
         fpp_ssf = 0;
         }
 
-    if (sim_interval)
-        sim_interval = sim_interval - 1;
-    } while ((sim_interval > 0) &&
+    if (sim_burst_left())
+        sim_burst_consume(1);
+    } while ((!sim_burst_expired()) &&
              ((fpp_sta & (FPS_RUN|FPS_PAUSE|FPS_LOCK)) == (FPS_RUN|FPS_LOCK)));
 if ((fpp_sta & (FPS_RUN|FPS_PAUSE)) == FPS_RUN)
     sim_activate (uptr, 1);

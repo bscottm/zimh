@@ -400,7 +400,7 @@ while (reason == 0) {
         break;
         }
 
-    if (sim_interval <= 0) {                            /* chk clock queue */
+    if (sim_burst_expired()) {                            /* chk clock queue */
         if ((reason = sim_process_event ())) break;
         intr_summ = pal_eval_intr (1);                  /* eval interrupts */
         }
@@ -416,7 +416,7 @@ while (reason == 0) {
         break;
         }
 
-    sim_interval = sim_interval - 1;                    /* count instr */
+    sim_burst_consume(1);                    /* count instr */
     pcc_l = pcc_l + pcc_enb;
     ir = ReadI (PC);                                    /* get instruction */
     op = I_GETOP (ir);                                  /* get opcode */

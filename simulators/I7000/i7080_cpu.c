@@ -449,14 +449,14 @@ sim_instr(void)
         chan_proc();
         if (chwait != 0) {
             if (chan_active(chwait - 1)) {
-                sim_interval = 0;
+                sim_event_execute_now();
             } else {
                 chwait = 0;
             }
         }
 
 stop_cpu:
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK)
                 break;      /* process */
@@ -540,7 +540,7 @@ stop_cpu:
                  /* Make sure IC is on correct boundry */
                  if ((IC % 5) != 4) {
                      flags |= INSTFLAG|ANYFLAG;
-                     sim_interval--;
+                     sim_burst_consume(1);
                      goto stop_cpu;
                  }
                  /* Split out current instruction */
@@ -627,7 +627,7 @@ stop_cpu:
 
              fmsk = (reg)?(BSIGN|BZERO):(ASIGN|AZERO);
              iowait = 0;
-             sim_interval -= 5;      /* count down */
+             sim_burst_consume(5);      /* count down */
              switch (opcode) {
              case OP_TR:             /* TR */
                      if ((MAC % 5) != 4) {
@@ -639,7 +639,7 @@ stop_cpu:
                         /* MAC2 <- IC+5 */
                         MA = MAC2+4;
                         write_addr(IC, 0, 0);
-                        sim_interval -= 4;   /* count down */
+                        sim_burst_consume(4);   /* count down */
                      }
                      IC = MAC;
                      break;
@@ -909,7 +909,7 @@ stop_cpu:
                      case 15:
                              break;
                      }
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      break;
 
              case OP_NOP:    /* NOP */
@@ -927,7 +927,7 @@ stop_cpu:
                          Next(MA);
                          addr = next_addr[addr];
                          cr2 = AC[addr];
-                         sim_interval--;     /* count down */
+                         sim_burst_consume(1);     /* count down */
                      }
                      break;
 
@@ -943,13 +943,13 @@ stop_cpu:
                              flags &= ~(ZERO & fmsk);
                          Next(MA);
                          addr = next_addr[addr];
-                         sim_interval--;     /* count down */
+                         sim_burst_consume(1);     /* count down */
                      }
                      break;
 
              case OP_ST:     /* ST */
                      addr = get_acstart(reg);
-                     sim_interval--; /* count down */
+                     sim_burst_consume(1); /* count down */
                      at = 1; /* Use to indicate first cycle */
                      while ((cr2 = AC[addr]) != 0) {
                          if (at) {
@@ -972,7 +972,7 @@ stop_cpu:
                          WriteP(MA, cr2);
                          Next(MA);
                          addr = next_addr[addr];
-                         sim_interval--;     /* count down */
+                         sim_burst_consume(1);     /* count down */
                      }
                      /* Adjust next character */
                      cr1 = ReadP(MA, MCHCHK);
@@ -981,7 +981,7 @@ stop_cpu:
                      if ((cr1 & 060) == 0)
                          cr1 |= 060;
                      WriteP(MA, cr1);
-                     sim_interval--; /* count down */
+                     sim_burst_consume(1); /* count down */
                      break;
              case OP_SGN:    /* SGN */
                      cr1 = ReadP(MA, MCHCHK);
@@ -991,7 +991,7 @@ stop_cpu:
                      } else {
                         WriteP(MA, 020);
                      }
-                     sim_interval--; /* count down */
+                     sim_burst_consume(1); /* count down */
                      /* Make AC either + or - */
                      flags &= ~fmsk;
                      cr1 &= 060;
@@ -1022,7 +1022,7 @@ stop_cpu:
                              at = 0;
                          } else
                              zero = 0;
-                         sim_interval--;     /* count down */
+                         sim_burst_consume(1);     /* count down */
                      }
                      /* Zero or one digit, exit */
                      if (at || zero)
@@ -1032,7 +1032,7 @@ stop_cpu:
                      if (AC[addr] == 10) {
                          AC[addr] = 0;
                          IC = MA;
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      break;
 
@@ -1054,8 +1054,8 @@ stop_cpu:
                          }
                          MAC--;
                          addr = next_addr[addr];
-                         sim_interval --;    /* count down */
-                         if (sim_interval <= 0) {        /* event queue? */
+                         sim_burst_consume(1);    /* count down */
+                         if (sim_burst_expired()) {        /* event queue? */
                              reason = sim_process_event();
                              if (reason != 0)
                                 break;
@@ -1077,7 +1077,7 @@ stop_cpu:
                      while (MA != 0) {
                          MA--;
                          addr = next_addr[addr];
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      if (cpu_type == CPU_702 && reg != 0) {
                         spcb = addr;
@@ -1095,7 +1095,7 @@ stop_cpu:
                              break;
                           }
                          addr = next_addr[addr];
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      /* Clear sign if zero */
                      flags &= ~(((flags & fmsk) >> 2) & SIGN);
@@ -1112,7 +1112,7 @@ stop_cpu:
                          AC[addr] = 10;
                          addr = prev_addr[addr];
                          MA--;
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      AC[addr] = 0;
                      addr = next_addr[addr]; /* Back up one */
@@ -1139,7 +1139,7 @@ stop_cpu:
                          while (MA != 0) {
                              MA--;
                              addr = next_addr[addr];
-                             sim_interval --;        /* count down */
+                             sim_burst_consume(1);        /* count down */
                          }
                          /* Adjust start pointer */
                          if (cpu_type == CPU_702 && reg != 0) {
@@ -1167,7 +1167,7 @@ stop_cpu:
                              t = cr1 >= 10;
                              AC[addr] = (AC[addr] & 060) | bin_bcd[cr1];
                              addr = next_addr[addr];
-                             sim_interval --;        /* count down */
+                             sim_burst_consume(1);        /* count down */
                          } while (t != 0);   /* Loop while carry */
                          /* If we overflowed, set flag */
                          if (smt) {
@@ -1183,7 +1183,7 @@ stop_cpu:
                              break;
                           }
                          addr = next_addr[addr];
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      /* Clear sign if zero */
                      flags &= ~(((flags & fmsk) >> 2) & SIGN);
@@ -1193,7 +1193,7 @@ stop_cpu:
                      addr = get_acstart(reg);
                      sign = ((reg)?(flags >> 1): flags) & ASIGN;
                      WriteP(MA, (sign)?040:020);
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      while(AC[addr] != 0) {
                          Next(MA);
                          cr1 = ReadP(MA, MCHCHK);
@@ -1202,11 +1202,11 @@ stop_cpu:
                              WriteP(MA, cr2);
                              addr = next_addr[addr];
                          }
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                      }
                      while (1) {
                          cr1 = ReadP(MA, MCHCHK);
-                         sim_interval --;    /* count down */
+                         sim_burst_consume(1);    /* count down */
                          if (cr1 == CHR_COM || cr1 == 10) {
                              WriteP(MA, 020);
                          } else
@@ -1221,7 +1221,7 @@ stop_cpu:
                      zero = 1;
                      cr1 = ReadP(MA, MCHCHK);
                      cr2 = AC[addr];
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      /* Set sign to sign of Ac */
                      sign = (flags & fmsk & SIGN)?1:0;
                      carry = 0;
@@ -1263,7 +1263,7 @@ stop_cpu:
                                  temp = bcd_bin[cr1 & 0xf] + temp + carry;
                                  carry = temp >= 10;
                                  WriteP(MA, bin_bcd[temp]);
-                                 sim_interval --;    /* count down */
+                                 sim_burst_consume(1);    /* count down */
                                  addr = next_addr[addr];
                                  Next(MA);
                                  cr1 = ReadP(MA, MCHCHK);
@@ -1274,7 +1274,7 @@ stop_cpu:
                          if (t && carry == 0) {
                              MA = MAC;
                              cr1 = ReadP(MA, MCHCHK);
-                             sim_interval --;        /* count down */
+                             sim_burst_consume(1);        /* count down */
                              cr1 ^= 020;             /* Compliment sign */
                              temp = comp_bcd[cr1 & 0xf] + 1;
                              carry = temp >= 10;
@@ -1287,7 +1287,7 @@ stop_cpu:
                                   temp = comp_bcd[cr1 & 0xf] + carry;
                                   carry = temp >= 10;
                                   WriteP(MA, bin_bcd[temp]);
-                                  sim_interval --;   /* count down */
+                                  sim_burst_consume(1);   /* count down */
                                   Next(MA);
                              }
                          }
@@ -1312,7 +1312,7 @@ stop_cpu:
                              WriteP(MA, temp);
                              Next(MA);
                              cr1 = ReadP(MA, MCHCHK);
-                             sim_interval --;        /* count down */
+                             sim_burst_consume(1);        /* count down */
                          }
                      }
                      break;
@@ -1365,7 +1365,7 @@ stop_cpu:
                              Write5(MAC2, addr);
                              Prev5(MAC2);
                              Prev5(MAC);
-                             sim_interval -= 10;     /* count down */
+                             sim_burst_consume(10);     /* count down */
                          } while ((addr & 077) != CHR_RM);
                      } else {
                         /* One char at a time */
@@ -1376,7 +1376,7 @@ stop_cpu:
                              Prev(MAC);
                              Prev(MAC2);
                              addr = next_addr[addr];
-                             sim_interval -= 2;      /* count down */
+                             sim_burst_consume(2);      /* count down */
                          }
                      }
                      break;
@@ -1661,7 +1661,7 @@ stop_cpu:
                                 AC[addr] = t;
                                 addr = next_addr[addr];
                                 Next(MA);
-                                sim_interval --;     /* count down */
+                                sim_burst_consume(1);     /* count down */
                              } while((MA % 5) != 0);
                              break;
 
@@ -1675,7 +1675,7 @@ stop_cpu:
                                    t = CHR_LESS;
                                 WriteP(MA, t);
                                 Next(MA);
-                                sim_interval --;     /* count down */
+                                sim_burst_consume(1);     /* count down */
                              } while((MA % 5) != 0);
                              break;
 
@@ -1690,7 +1690,7 @@ stop_cpu:
                                 AC[addr] = t;
                                 addr = next_addr[addr];
                                 Next(MA);
-                                sim_interval --;     /* count down */
+                                sim_burst_consume(1);     /* count down */
                              }
                              break;
 
@@ -1705,7 +1705,7 @@ stop_cpu:
                                    t = CHR_LESS;
                                 WriteP(MA, t);
                                 Next(MA);
-                                sim_interval --;     /* count down */
+                                sim_burst_consume(1);     /* count down */
                              }
                              break;
 
@@ -1733,7 +1733,7 @@ stop_cpu:
                              Write5(MAC2, addr);
                              Prev10(MAC);
                              Prev10(MAC2);
-                             sim_interval -= 20;     /* count down */
+                             sim_burst_consume(20);     /* count down */
                          } while ((addr & 077) != CHR_RM);
                          break;
                      case 10:        /* EIA */
@@ -1828,7 +1828,7 @@ stop_cpu:
                              Write5(MAC, addr);
                              Prev10(MAC);
                              Prev10(MAC2);
-                             sim_interval -= 2;      /* count down */
+                             sim_burst_consume(2);      /* count down */
                          } while ((addr & 077) != CHR_RM);
                          break;
                              break;
@@ -1836,7 +1836,7 @@ stop_cpu:
                              write_addr(MAC2, 0, 0);
                              WriteP(MA, 10); /* Finish with zero */
                              store_addr(MAC2, &addr);
-                             sim_interval -= 10;
+                             sim_burst_consume(10);
                              break;
                      }
                      break;
@@ -1849,7 +1849,7 @@ stop_cpu:
                      }
                      addr = get_acstart(reg);
                      t = ReadP(MA, MCHCHK);   /* Read low order digit */
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      if (AC[addr] != 0) {
                          temp = AC[addr];
                          addr = next_addr[addr];
@@ -1865,7 +1865,7 @@ stop_cpu:
                      WriteP(MA, t);
                      Next(MA);
                      t = ReadP(MA, MCHCHK);   /* Read tens order digit */
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      if (AC[addr] != 0) {
                          temp = AC[addr];
                          addr = next_addr[addr];
@@ -1882,7 +1882,7 @@ stop_cpu:
                      WriteP(MA, t);
                      Next(MA);
                      t = ReadP(MA, MCHCHK);   /* Read hundreds order digit */
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      if (AC[addr] != 0) {
                          temp = AC[addr];
                          addr = next_addr[addr];
@@ -1899,7 +1899,7 @@ stop_cpu:
                      WriteP(MA, t);
                      Next(MA);
                      t = ReadP(MA, MCHCHK);   /* Read thousands order digit */
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      if (AC[addr] != 0) {
                          temp = AC[addr];
                          addr = next_addr[addr];
@@ -1946,7 +1946,7 @@ stop_cpu:
                                  if (t == 0)
                                      t = 10;
                                  WriteP(MAC, t);
-                                 sim_interval --;    /* count down */
+                                 sim_burst_consume(1);    /* count down */
                                  break;
                              } else if ((cpu_unit.flags & EMULATE3) == 0)
                                  break;
@@ -1963,7 +1963,7 @@ stop_cpu:
                                  if (t == 0)
                                      t = 10;
                                  WriteP(MAC, t);
-                                 sim_interval --;    /* count down */
+                                 sim_burst_consume(1);    /* count down */
                              }
                              break;
                      case CPU_705:   /* 705 */
@@ -2062,7 +2062,7 @@ stop_cpu:
                          flags &= fmsk;      /* Clear zero */
                      addr = next_addr[addr];
                      AC[addr] = 0;
-                     sim_interval -= 5;      /* count down */
+                     sim_burst_consume(5);      /* count down */
                      break;
 
              case OP_ULA:            /* ULA */
@@ -2162,7 +2162,7 @@ stop_cpu:
                      case CPU_702:   /* 702 , Illegal on this machine */
                              break;
                      }
-                     sim_interval -= 5;      /* count down */
+                     sim_burst_consume(5);      /* count down */
                      break;
 
              case OP_SND:            /* SND */
@@ -2179,7 +2179,7 @@ stop_cpu:
                          while((MAC % 200000) != 19999) {
                              (void)Read5(MAC, MCHCHK);
                              Prev5(MAC);
-                             sim_interval -= 5;      /* count down */
+                             sim_burst_consume(5);      /* count down */
                          }
                          break;
                      }
@@ -2191,7 +2191,7 @@ stop_cpu:
                          Prev5(MAC2);
                          Prev5(MAC);
                          addr = next_addr[addr];
-                         sim_interval -= 5;  /* count down */
+                         sim_burst_consume(5);  /* count down */
                      }
                      break;
 
@@ -2213,14 +2213,14 @@ stop_cpu:
                                   CHR_BLANK << (1 * 6)|CHR_BLANK);
                              Prev5(MAC2);
                              MAC--;
-                             sim_interval -= 5;      /* count down */
+                             sim_burst_consume(5);      /* count down */
                          }
                      } else if (reg == 1) {
                          while(MAC > 0) {
                              WriteP(MAC2, CHR_BLANK);
                              Prev(MAC2);
                              MAC--;
-                             sim_interval --;        /* count down */
+                             sim_burst_consume(1);        /* count down */
                          }
                      } else {
                           flags |= INSTFLAG|ANYFLAG;
@@ -2237,7 +2237,7 @@ stop_cpu:
                           break;
                      }
                      t = ReadP(MA, 0);
-                     sim_interval --;        /* count down */
+                     sim_burst_consume(1);        /* count down */
                      switch(reg) {
                      case 0:     /* Nop */
                              break;
@@ -2730,7 +2730,7 @@ t_stat do_addsub(int mode, int reg, int smt, uint16_t fmsk) {
     addr = get_acstart(reg);
     cr1 = ReadP(MA, MCHCHK);
     Next(MA);
-    sim_interval --;    /* count down */
+    sim_burst_consume(1);    /* count down */
     /* Check sign if not valid then treat as 0 */
     msign = 0;
     switch(cr1 & 060) {
@@ -2804,7 +2804,7 @@ t_stat do_addsub(int mode, int reg, int smt, uint16_t fmsk) {
         } else {
             cr2 = 0;    /* After end, force zero */
         }
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
     }
     AC[addr] = 0;       /* Force storage mark */
 
@@ -2835,7 +2835,7 @@ t_stat do_addsub(int mode, int reg, int smt, uint16_t fmsk) {
                   if (cr2 != 0 && cr2 != 10)
                       flags &= ~(fmsk & ZERO);
                   addr = next_addr[addr];
-                  sim_interval --;      /* count down */
+                  sim_burst_consume(1);      /* count down */
              }
         }
     }
@@ -2873,7 +2873,7 @@ do_mult(int reg, uint16_t fmsk)
         /* Type II */
          /* Check signs of B and A. */
          cr1 = ReadP(MA, MCHCHK);
-         sim_interval --;       /* count down */
+         sim_burst_consume(1);       /* count down */
          Next(MA);
          /* Compute sign */
          if (t) {
@@ -2905,7 +2905,7 @@ do_mult(int reg, uint16_t fmsk)
              prod = next_addr[prod];
              cr1 = ReadP(MA, MCHCHK);
              Next(MA);
-             sim_interval --;   /* count down */
+             sim_burst_consume(1);   /* count down */
          }
          if (cr2 != 0)
             flags &= ~(fmsk & ZERO);
@@ -2971,7 +2971,7 @@ step2:
     while(AC[tspc] != 0) {
         AC[tspc] &= 0xf;        /* Make all numeric */
         tspc = next_addr[tspc];
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
     }
 
     tsac = next_half[tspc];
@@ -2986,11 +2986,11 @@ step2:
     at = 1;
     smt = 0;
     tsac = tspc;
-    sim_interval --;    /* count down */
+    sim_burst_consume(1);    /* count down */
 
    /* Step IV, back up first address while advancing MA */
     do {
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
         cr1 = ReadP(MA, MCHCHK);
         if (AC[tsac] == 0) {    /* Short */
             tsac = next_addr[tsac];
@@ -3029,7 +3029,7 @@ step5:
        /* Step V, subtract Memory from storage */
         cr1 = ReadP(MA, MCHCHK);
         cr2 = AC[tsac];
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
         if (cr2 == 0) {
             tspc = next_addr[tspc];
             goto step9;
@@ -3111,7 +3111,7 @@ step6:
      while(!smt) {
         cr1 = ReadP(MA, MCHCHK);
         Next(MA);
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
         cr2 = AC[tsac];
         if (cr2 == 0)
             goto step6;
@@ -3142,7 +3142,7 @@ step8:
      while(!smt) {
         cr1 = ReadP(MA, MCHCHK);
         Next(MA);
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
         cr2 = AC[tsac];
         if (cr2 == 0)
             smt = 1;
@@ -3185,7 +3185,7 @@ step10:
     do {
         cr1 = ReadP(MA, MCHCHK);
         Next(MA);
-        sim_interval --;        /* count down */
+        sim_burst_consume(1);        /* count down */
         tspc = next_addr[tspc];
     } while (cr1 > 0 && cr1 <= 10);
 done:
@@ -3223,7 +3223,7 @@ do_compare(int reg, int tluop) {
         if (cr2 == 0)
             break;
         cr1 = ReadP(MA, MCHCHK);
-        sim_interval--; /* count down */
+        sim_burst_consume(1); /* count down */
         /* Stop table opcode on GM or RM */
         if (tluop && (cr1 == CHR_GM || cr1 == CHR_RM)) {
             bkcmp = 0;

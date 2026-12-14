@@ -523,7 +523,7 @@ reason = 0;
 /* Main instruction fetch/decode loop */
 
 while (reason == 0) {                                   /* loop until halted */
-if (sim_interval <= 0) {                                /* check clock queue */
+if (sim_burst_expired()) {                                /* check clock queue */
     if ((reason = sim_process_event ())) break;
 }
 
@@ -579,7 +579,7 @@ saved_PC = PC;
 opaddr = GetMem(PC) & 0xf0;                             /* fetch addressing mode */
 opcode = GetMem(PC) & 0x0f;                             /* fetch opcode */
 PC = (PC + 1) & AMASK;
-sim_interval = sim_interval - 1;
+sim_burst_consume(1);
 
 qbyte = GetMem(PC) & 0xff;                              /* fetch qbyte */
 PC = (PC + 1) & AMASK;

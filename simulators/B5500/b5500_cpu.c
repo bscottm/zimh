@@ -434,7 +434,7 @@ DEVICE              cpu_dev = {
 static int memory_cycle(uint8_t E) {
         uint16_t addr = 0;
 
-        sim_interval--;
+        sim_burst_consume(1);
         if (E & 2)
            addr = S;
         if (E & 4)
@@ -2002,10 +2002,10 @@ sim_instr(void)
             reason = sim_process_event();
             if (reason != SCPE_OK)
                  break; /* process */
-            sim_interval--;
+            sim_burst_consume(1);
         }
         /* Passed time quantum */
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK)
                  break; /* process */
@@ -3661,7 +3661,7 @@ control:
                         do {
                             Ma = CF(B);
                             memory_cycle(5);
-                            if (sim_interval <= 0) {        /* event queue? */
+                            if (sim_burst_expired()) {        /* event queue? */
                                 reason = sim_process_event();
                                 if (reason != SCPE_OK) {
                                      break; /* process */

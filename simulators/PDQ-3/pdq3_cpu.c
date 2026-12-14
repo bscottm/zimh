@@ -739,7 +739,7 @@ static void DoCXG(uint8_t segno, uint8_t procno) {
 
 //  sim_printf("CXG: ptbl=%x, reg_segb=%x\n",ptbl,reg_segb);
   reg_ipc = createMSCW(ptbl, procno, reg_bp, osegno, osegb); /* call new segment */
-  sim_interval--;
+  sim_burst_consume(1);
 }
 
 static t_stat Raise(uint16_t err) {
@@ -838,7 +838,7 @@ static t_stat taskswitch6(void) {
       kbdc = sim_poll_kbd(); /* check keyboard */
       if (kbdc == SCPE_STOP) return kbdc; /* handle CTRL-E */
       /* process timer */
-      if (sim_interval <= 0) {
+      if (sim_burst_expired()) {
         if ((rc = sim_process_event()) != SCPE_OK)
           return rc;
       }
@@ -891,7 +891,7 @@ static t_stat DoSIGNAL(uint16_t sem) {
       sim_debug(DBG_CPU_CONC3, &cpu_dev, DBG_PCFORMAT0 "SIGNAL: reg_rq=$%x, reg_ctp=$%x\n", DBG_PC, reg_rq, reg_ctp);
 
       if (reg_ctp == NIL) { /* no current task (marker for int processing */
-        sim_interval--; /* consume time */
+        sim_burst_consume(1); /* consume time */
         return taskswitch6(); /* and switch task */
       }
       if (Getb(reg_ctp+OFFB_PRIOR,0) < Getb(qtask+OFFB_PRIOR,0)) { /* is qtask higher prio than current task? */
@@ -900,7 +900,7 @@ static t_stat DoSIGNAL(uint16_t sem) {
       } else {
         /* else: nothing is waiting on this semaphore, discard argument, and continue */
         reg_sp++;
-        sim_interval--;
+        sim_burst_consume(1);
       }
       return rc;
     }
@@ -909,11 +909,11 @@ static t_stat DoSIGNAL(uint16_t sem) {
   sim_debug(DBG_CPU_CONC2, &cpu_dev, DBG_PCFORMAT0 "SIGNAL: Sem=$%x(count=%d): increment\n",DBG_PC, sem, count);
   Put(sem+OFF_SEMCOUNT,count+1);
   if (reg_ctp == NIL) { /* if no active task, get one from ready queue */
-    sim_interval--;
+    sim_burst_consume(1);
     return taskswitch6();
   }
   reg_sp++;
-  sim_interval--;
+  sim_burst_consume(1);
   return rc;
 }
 
@@ -932,14 +932,14 @@ static t_stat DoWAIT(uint16_t sem) {
 //    sim_debug(DBG_CPU_CONC3, &cpu_dev, DBG_PCFORMAT0 "WAIT: new qhead=%x\n",DBG_PC, qhead);
 
     rc = taskswitch5(); /* save context in TIB, and switch to new task from ready queue */
-    sim_interval--;
+    sim_burst_consume(1);
     sim_debug(DBG_CPU_CONC2, &cpu_dev, DBG_PCFORMAT0 "WAIT: DONE, switch to newTIB=$%04x\n",DBG_PC, reg_ctp);
     return rc;
   } else {
     sim_debug(DBG_CPU_CONC2, &cpu_dev, DBG_PCFORMAT0 "WAIT: Sem=$%04x(count=%d): decrement\n", DBG_PC, sem, count);
     Put(sem+OFF_SEMCOUNT,count-1);
   }
-  sim_interval--;
+  sim_burst_consume(1);
   sim_debug(DBG_CPU_CONC2, &cpu_dev, DBG_PCFORMAT0 "WAIT: DONE, continue\n",DBG_PC);
   return SCPE_OK;
 }
@@ -1573,7 +1573,7 @@ static t_stat DoInstr(void) {
   if (dbg_check(opcode, DEBUG_POST)) return STOP_DBGPOST;
 
   /* count cycles */
-  sim_interval--;
+  sim_burst_consume(1);
 
   return SCPE_OK;
 }
@@ -1592,7 +1592,7 @@ t_stat sim_instr(void)
     PCX = MAKE_BADDR(reg_segb,reg_ipc);
 
     /* process timer */
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((rc = sim_process_event()) != SCPE_OK)
         break;
     }

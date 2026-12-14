@@ -1,4 +1,4 @@
-# The SIMH Breakpoint Subsystem
+﻿# The SIMH Breakpoint Subsystem
 
 Revision of 9-Sep-2016
 
@@ -196,12 +196,13 @@ breakpoint again if control returns to the same address.
 In order to properly suppress replay breakpoints it is important that
 the bookkeeping that a simulator does to record the instructions
 actually executed not be done when a breakpoint is taken. This
-bookkeeping is done by adjustments to `sim_interval` and subsequent
+bookkeeping is done by adjustments to the burst count and subsequent
 calls to `sim_process_event`. If a simulator returns from
 `sim_instr()` due to a breakpoint either the adjustment to
-`sim_interval` should be done after all breakpoint checking or the
-return logic that handles breakpoints should unwind any `sim_interval`
-adjustment that may have happened.
+the burst count should be done after all breakpoint checking or the
+return logic that handles breakpoints should unwind any burst count
+adjustment that may have happened (`sim_burst_left()` reads the count and
+`sim_burst_set()` restores it).
 
 Most simulators will implement a CPU execution breakpoint concept such
 that the breakpoint appears to be taken prior to the instruction at
@@ -209,7 +210,7 @@ the breakpoint address having executed. This allows for the user to
 continue execution from breakpoint and the simulator will produce
 precisely the same results as if the breakpoint hadn’t been there. In
 order for this to be true, when a breakpoint is taken, not only must
-`sim_interval` be restored to its value prior to the breakpoint, but
+the burst count be restored to its value prior to the breakpoint, but
 all other simulator specific state must also be retained. This state
 includes program counter, the contents of registers, condition codes
 and memory that may have already changed prior to the call to

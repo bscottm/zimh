@@ -1,7 +1,27 @@
 # Replace `sim_interval` with an instruction-burst API
 
-Status: proposed. Nothing here has been started. The wallclock timer thread
-removal (`src/simevents/`) was done first and does not depend on this.
+Status: the API and the conversion of the whole tree are **done** (see
+"Implemented" below). The async cap and single-phase posting (the
+"Async cap" section, staging steps 3-4) are the follow-on and not started.
+
+## Implemented
+
+`scp.h` has `sim_burst_consume/refund/expired/left/set` (inline over a
+private count, `sim_burst_count_`) and, out of line, two replacements for
+the old `sim_interval = 0`:
+
+- `sim_event_execute_now()` fast-forwards to the earliest queued event and
+  runs it at the next check; time moves to when it was due (a wait loop,
+  a halt letting I/O finish).
+- `sim_burst_expire()` ends the burst without moving time, so the next
+  check runs what is already due (a stop request, a late check).
+
+All ~30 `sim_interval = 0` sites were mapped to `sim_event_execute_now()`,
+which is the old behavior. **To do:** reclassify the "stop soon" sites
+(`altairz80_sio.c`, SEL32's breakpoint exit, SAGE's trace exit, the linc
+`= 1`) as `sim_burst_expire()` one at a time, each with a test; they were
+never meant to move time. `sim_process_event` always re-arms the burst
+when it finishes, which `sim_burst_expire()` relies on.
 
 ## Problem
 

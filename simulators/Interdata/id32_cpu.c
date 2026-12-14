@@ -660,7 +660,7 @@ while (reason == 0) {                                   /* loop until halted */
     uint32_t ir1, ir2, ir3, ityp;
     int32_t sr, st;
 
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((reason = sim_process_event ()))
             break;
         int_eval ();
@@ -678,7 +678,7 @@ while (reason == 0) {                                   /* loop until halted */
             dev = blk_io.dfl & DEV_MAX;                 /* get device */
             cc = dev_tab[dev] (dev, IO_SS, 0) & 0xF;    /* sense status */
             if (cc == STA_BSY) {                        /* just busy? */
-                sim_interval = 0;                       /* force I/O event */
+                sim_event_execute_now();                       /* force I/O event */
                 continue;
                 }
             else if (cc == 0) {                         /* ready, no err? */
@@ -725,7 +725,7 @@ while (reason == 0) {                                   /* loop until halted */
         break;
         }
 
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
 
     ir1 = ReadH (oPC = PC, VE);                         /* fetch instr */
     op = (ir1 >> 8) & 0xFF;                             /* extract op,R1,R2 */

@@ -147,6 +147,40 @@ static void test_sim_time_converts_windows_filetime_to_timespec(void **state)
     assert_int_equal(converted.tv_nsec, 0);
 }
 
+/* Verify sleep requests convert to 100ns ticks, rounding up and saturating. */
+static void test_sim_time_converts_timespec_to_100ns(void **state)
+{
+    struct timespec req = {.tv_sec = 0, .tv_nsec = 0};
+
+    (void)state;
+
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 0);
+    req.tv_nsec = 1;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 1);
+    req.tv_nsec = 100;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 1);
+    req.tv_nsec = 101;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 2);
+    req.tv_nsec = 1000000L;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 10000);
+    req.tv_sec = 2;
+    req.tv_nsec = 300;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 20000003LL);
+    req.tv_sec = -1;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 0);
+    req.tv_sec = 0;
+    req.tv_nsec = -5;
+    assert_int_equal(sim_time_timespec_to_100ns(&req), 0);
+    req.tv_sec = INT32_MAX;
+    req.tv_nsec = 0;
+    assert_int_equal(sim_time_timespec_to_100ns(&req),
+                     (int64_t)INT32_MAX * 10000000LL);
+    if (sizeof(time_t) > 4) {
+        req.tv_sec = (time_t)INT64_MAX;
+        assert_true(sim_time_timespec_to_100ns(&req) > 0);
+    }
+}
+
 /* Verify sim_time reads CLOCK_REALTIME seconds through sim_clock_gettime. */
 static void test_sim_time_returns_seconds_and_stores_output(void **state)
 {
@@ -324,6 +358,9 @@ int main(void)
         cmocka_unit_test_setup_teardown(
             test_sim_time_converts_windows_filetime_to_timespec,
             setup_sim_time_fixture, teardown_sim_time_fixture),
+        cmocka_unit_test_setup_teardown(
+            test_sim_time_converts_timespec_to_100ns, setup_sim_time_fixture,
+            teardown_sim_time_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_time_returns_seconds_and_stores_output,
             setup_sim_time_fixture, teardown_sim_time_fixture),

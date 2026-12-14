@@ -463,7 +463,7 @@ t_stat sim_instr (void)
     reason = 0;
     while (reason == 0) {                                   /* loop until halted */
 
-        if (sim_interval <= 0) {                            /* check clock queue */
+        if (sim_burst_expired()) {                            /* check clock queue */
             reason = sim_process_event ();
             if (reason != SCPE_OK)
                 break;
@@ -474,7 +474,7 @@ t_stat sim_instr (void)
             break;
         }
 
-        sim_interval = sim_interval - 1;
+        sim_burst_consume(1);
 
         if (ios) {
             TRACE_PRINT(ERROR_MSG, ("I/O Stop - Waiting...\n"));

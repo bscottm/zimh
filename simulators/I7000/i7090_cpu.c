@@ -641,7 +641,7 @@ uint16_t neg_opcode_flags[01000] = {
 
 #define do_trapmode  \
      if (TM) { \
-          sim_interval = sim_interval - 1;      /* count down */ \
+          sim_burst_consume(1);      /* count down */ \
           M[0] &= ~AMASK; \
           M[0] |= (IC - 1) & memmask; \
           ihold = 1; \
@@ -685,7 +685,7 @@ uint16_t neg_opcode_flags[01000] = {
            MA |= CORE_B; \
          if ((ind) == 1 && bcore & 2)           /* Code in B core */ \
            MA |= CORE_B; \
-         sim_interval = sim_interval - 1;               /* count down */ \
+         sim_burst_consume(1);               /* count down */ \
          reg = ReadP(MA);
 
 
@@ -709,7 +709,7 @@ uint16_t neg_opcode_flags[01000] = {
          } \
          if (bcore & 1)                 /* Data in B core */ \
            MA |= CORE_B; \
-         sim_interval = sim_interval - 1;               /* count down */ \
+         sim_burst_consume(1);               /* count down */ \
          WriteP(MA, SR);
 
 t_stat
@@ -777,11 +777,11 @@ sim_instr(void)
    hltloop:
 /* If doing fast I/O don't sit in idle loop */
         if (iowait && (cpu_unit.flags & UNIT_FASTIO))
-            sim_interval = 0;
+            sim_event_execute_now();
         if (iowait == 0 && stopnext)
             return SCPE_STEP;
 
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK) {
                 if (reason == SCPE_STEP && iowait)
@@ -847,7 +847,7 @@ sim_instr(void)
                             temp = (((uint64_t) bcore & 3) << 31) |
                                   (((uint64_t) f) << 18) | (IC & memmask);
                         hltinst = 0;
-                        sim_interval = sim_interval - 1;        /* count down */
+                        sim_burst_consume(1);        /* count down */
                         WriteP(MA, temp);
                         if (nmode) {
                             memmask <<= 1;
@@ -858,7 +858,7 @@ sim_instr(void)
                         tbase = 0;
                         prot_pend = itrap = bcore = iowait = 0;
                         ihold = 1;
-                        sim_interval = sim_interval - 1;        /* count down */
+                        sim_burst_consume(1);        /* count down */
                         SR = ReadP(MA);
                         sim_debug(DEBUG_TRAP, &cpu_dev,
                           "Doing trap chan %c %o >%012" PRIo64 " loc %o %012" PRIo64 " IC=%06o %06o\n",
@@ -894,7 +894,7 @@ sim_instr(void)
                     temp = (((uint64_t) bcore & 3) << 31) |
                           (IC & memmask) | (relo_mode << 21);
                 hltinst = 0;
-                sim_interval = sim_interval - 1;        /* count down */
+                sim_burst_consume(1);        /* count down */
                 MA = 6;
                 WriteP(MA, temp);
                 if (nmode) {
@@ -906,7 +906,7 @@ sim_instr(void)
                 prot_pend = 0;
                 interval_irq = prot_pend = itrap = bcore = iowait = 0;
                 ihold = 1;
-                sim_interval = sim_interval - 1;        /* count down */
+                sim_burst_consume(1);        /* count down */
                 SR = ReadP(MA);
                 sim_debug(DEBUG_DETAIL, &cpu_dev,
                           "Doing timer trap >%012" PRIo64 " loc %o %012" PRIo64 "\n", temp,
@@ -932,7 +932,7 @@ sim_instr(void)
         if (hltinst) {
              uint64_t            mask = 00000001000001LL;
              /* Hold out until all channels have idled out */
-             sim_interval = sim_interval - 1;        /* count down */
+             sim_burst_consume(1);        /* count down */
              chan_proc();
              f = chan_active(0);
              for (shiftcnt = 1; f == 0 && shiftcnt < NUM_CHAN; shiftcnt++)  {
@@ -958,7 +958,7 @@ sim_instr(void)
         }
 #else                     /* Handle halt on 704 */
         if (hltinst) {
-             sim_interval = sim_interval - 1;        /* count down */
+             sim_burst_consume(1);        /* count down */
              chan_proc();
              if (chan_active(0))
                 goto hltloop;
@@ -971,7 +971,7 @@ sim_instr(void)
       next_exe:
         if (iowait) {
             /* If we are awaiting I/O complete, don't fetch. */
-            sim_interval--;
+            sim_burst_consume(1);
             SR = temp;
             iowait = 0;
         } else {
@@ -1016,7 +1016,7 @@ sim_instr(void)
                                         /* Set flags to D to start with */
         xr = get_xr(tag);
         iowait = 0;                     /* Kill iowait */
-        sim_interval--;                 /* one cycle for execute */
+        sim_burst_consume(1);                 /* one cycle for execute */
 
         switch (opcode & 07000) {
         case (OP_TXI << 9):     /* Transfer and inc  XR[T] += D, IC <- Y */
@@ -1983,7 +1983,7 @@ prottrap:
                 /* Clear signs */
                 MQ &= PMASK;
                 AC &= AMMASK;
-                sim_interval = sim_interval - shiftcnt;
+                sim_burst_consume(shiftcnt);
                 /* Do divide operation */
                 do {
                     AC <<= 1;
@@ -2059,7 +2059,7 @@ prottrap:
                 AC &= FPMMASK;  /* Clear char and sign */
                 shiftcnt &= 0377;
                 if (shiftcnt >= 0 && shiftcnt < 077) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     while (shiftcnt > 0) {
                         MQ >>= 1;
                         if (AC & 1)
@@ -2069,7 +2069,7 @@ prottrap:
                     }
                 } else
                     AC = 0;
-                sim_interval--;
+                sim_burst_consume(1);
 
                 /* Do add */
                 if (f == 2 || f == 1) {
@@ -2102,7 +2102,7 @@ prottrap:
                 if (smode == 0 &&
                     (opcode == OP_FAD || opcode == OP_FSB ||
                      opcode == OP_FAM || opcode == OP_FSM)) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     while ((AC & FPNBIT) == 0 &&
                            ((AC & FPMMASK) != 0 || (MQ & FPMMASK) != 0)) {
                         /* 704 does not check MQ when normalizing */
@@ -2128,7 +2128,7 @@ prottrap:
                 if (smode && MQ & FPNBIT &&
                     (opcode == OP_FAD || opcode == OP_FSB ||
                      opcode == OP_FAM || opcode == OP_FSM)) {
-                    sim_interval--;     /* Extra cycle */
+                    sim_burst_consume(1);     /* Extra cycle */
                     /* If overflow, normalize */
                     AC++;
                     if (AC & FPOBIT) {
@@ -2158,7 +2158,7 @@ prottrap:
                     break;
               dofptrap:
                 if (CPU_MODEL != CPU_704 && FTM) {
-                    sim_interval = sim_interval - 1;    /* count down */
+                    sim_burst_consume(1);    /* count down */
                     M[0] &= ~(AMASK | DMASK);
                     M[0] |= temp | (IC & memmask);
                     IC = 010;
@@ -2251,7 +2251,7 @@ prottrap:
                         }
                     }
                     if (smode && MQ & FPNBIT) {
-                        sim_interval--; /* Extra cycle */
+                        sim_burst_consume(1); /* Extra cycle */
                         /* If overflow, normalize */
                         AC++;
                         if (AC & FPOBIT) {
@@ -2424,7 +2424,7 @@ prottrap:
                 if (temp != 0)
                     goto dofptrap;
                 if (smode) {
-                    sim_interval = sim_interval - 1;    /* count down */
+                    sim_burst_consume(1);    /* count down */
                     M[0] &= ~(AMASK | DMASK);
                     M[0] |= (IC & memmask);
                     IC = 011;
@@ -2512,7 +2512,7 @@ prottrap:
                 MQ &= FPMMASK;
                 shiftcnt &= 0377;
                 if (shiftcnt >= 0 && shiftcnt < 0177) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     while (shiftcnt > 0) {
                         MQ >>= 1;
                         if (AC & 1)
@@ -2524,7 +2524,7 @@ prottrap:
                     AC = 0;
                     MQ = 0;
                 }
-                sim_interval--;
+                sim_burst_consume(1);
 
                 /* Do add */
                 if (f == 2 || f == 1) {
@@ -2583,7 +2583,7 @@ prottrap:
                 /* Are we normalizing */
                 if (opcode == OP_DFAD || opcode == OP_DFSB ||
                     opcode == OP_DFAM || opcode == OP_DFSM) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     /* Preshift before we normalize */
                     if ((AC & FPMMASK) == 0 && (MQ & FPMMASK) != 0) {
                         AC |= MQ & FPMMASK;
@@ -3125,7 +3125,7 @@ prottrap:
 /* Shift */
             case OP_LLS:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (MQ & MSIGN)
                     f = 1;
@@ -3151,7 +3151,7 @@ prottrap:
                 break;
             case OP_LRS:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -3175,7 +3175,7 @@ prottrap:
                 break;
             case OP_ALS:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -3195,7 +3195,7 @@ prottrap:
                 break;
             case OP_ARS:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -3211,7 +3211,7 @@ prottrap:
 
             case OP_LGL:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -3235,7 +3235,7 @@ prottrap:
                 break;
             case OP_LGR:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -3256,7 +3256,7 @@ prottrap:
                 break;
             case OP_RQL:
                 shiftcnt = MA & 0377;
-                sim_interval = sim_interval - (shiftcnt >> 6);
+                sim_burst_consume((shiftcnt >> 6));
                 while (shiftcnt-- > 0) {
                     MQ <<= 1;
                     if (MQ & AQSIGN)
@@ -3759,7 +3759,7 @@ prottrap:
 
                 /* Adjust smaller number */
                 if (fptemp >= 0 && fptemp < 044) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     shiftcnt = fptemp;
                     while (shiftcnt > 0) {
                         MQ >>= 1;
@@ -3767,7 +3767,7 @@ prottrap:
                     }
                 } else
                     MQ = 0;
-                sim_interval--;
+                sim_burst_consume(1);
 
                 /* Check signes of SR & AC */
                 if (f == 2 || f == 1) {
@@ -3797,7 +3797,7 @@ prottrap:
 
                 /* Are we normalizing */
                 if (opcode == OP_EAD || opcode == OP_ESB) {
-                    sim_interval--;
+                    sim_burst_consume(1);
                     while ((MQ & ONEBIT) == 0 && ((MQ & PMASK) != 0)) {
                         MQ <<= 1;
                         AC -= 00000001000000LL;
@@ -3823,7 +3823,7 @@ prottrap:
                 if (temp != 0) {
                   doefptrap:
                     if (FTM && CPU_MODEL != CPU_704) {
-                        sim_interval = sim_interval - 1;        /* count down */
+                        sim_burst_consume(1);        /* count down */
                         temp &= ~(FPMQERR | FPACERR);
                         M[0] &= ~(AMASK | DMASK);
                         M[0] |= temp | (IC & memmask);
@@ -3983,7 +3983,7 @@ prottrap:
                     }
 
                     /* Do divide operation */
-                    sim_interval = sim_interval - shiftcnt;
+                    sim_burst_consume(shiftcnt);
                     do {
                         AC <<= 1;
                         MQ <<= 1;
