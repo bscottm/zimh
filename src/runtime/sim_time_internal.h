@@ -12,4 +12,8 @@
 void sim_time_windows_filetime_to_timespec(uint64_t filetime_ticks,
                                            struct timespec *tp);
 
+/* Convert a sleep request to 100ns ticks, rounding up; negative is 0 and
+   huge requests saturate. */
+int64_t sim_time_timespec_to_100ns(const struct timespec *req);
+
 #endif

@@ -342,7 +342,7 @@ cpu_insn (void)
   memaddr (PC);
   memrd ();
   IR = MB;
-  sim_interval--;
+  sim_burst_consume(1);
 
   if (((IR >> 12) & 7) != 0) {
     /* Memory referecing. */
@@ -466,7 +466,7 @@ t_stat sim_instr (void)
 
   for (;;) {
     aio_check_event();
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((reason = sim_process_event()) != SCPE_OK)
         return reason;
     }

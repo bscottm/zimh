@@ -109,9 +109,9 @@ static t_stat clock_svc(UNIT *uptr)
 static void advance_host_msec(uint64_t msec)
 {
     host_msec += msec;
-    sim_interval = sim_interval - (int32_t)(msec * (uint64_t)(INST_PER_SEC / 1000.0));
-    if (sim_interval > 0)
-        sim_interval = 0;
+    sim_burst_consume((int32_t)(msec * (uint64_t)(INST_PER_SEC / 1000.0)));
+    if (!sim_burst_expired())
+        sim_event_execute_now();
 }
 
 /* Give the poll timing a measured rate of INST_PER_SEC: arm the poll, run
@@ -126,7 +126,7 @@ static void measure_execution_rate(void)
     host_msec = BASE_MSEC - 1;
     assert_true(sim_wallclock_schedule(later, 9000000.0, &stat));
     host_msec = BASE_MSEC;
-    sim_interval = sim_interval - 10;
+    sim_burst_consume(10);
     assert_true(sim_wallclock_schedule(sooner, 8000000.0, &stat));
     assert_int_equal(sim_cancel(sooner), SCPE_OK);
     assert_int_equal(sim_cancel(later), SCPE_OK);
@@ -251,7 +251,7 @@ static void test_activate_time_usecs_uses_execution_rate(void **state)
     assert_int_equal(sim_activate(uptr, 1000), SCPE_OK);
     assert_float_equal(sim_activate_time_usecs(uptr), 1.0e6 * 1000.0 / INST_PER_SEC, 1.0);
 
-    sim_interval -= 5000; /* overdue: due now */
+    sim_burst_consume(5000); /* overdue: due now */
     assert_float_equal(sim_activate_time_usecs(uptr), 0.0, 0.0);
 }
 
@@ -707,7 +707,7 @@ static void test_shutdown_activates_overdue_event_immediately(void **state)
     sim_idle_rate_ms = 0;
     sim_wallclock_min_usec = 0.0;
     schedule_ok(uptr, 20000.0);         /* due 200 instructions from now */
-    sim_interval = sim_interval - 2000; /* ...but 2000 have executed */
+    sim_burst_consume(2000); /* ...but 2000 have executed */
     assert_true(sim_gtime() - before >= 2000.0);
 
     sim_wallclock_shutdown();

@@ -196,7 +196,7 @@ static void reset_callback_state(void)
     m68k_fc = 0;
 
     stop_cpu = false;
-    sim_interval = 0;
+    sim_event_execute_now();
     m68k_clear_memory();
 }
 

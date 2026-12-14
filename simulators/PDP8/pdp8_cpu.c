@@ -354,7 +354,7 @@ while (reason == 0) {                                   /* loop until halted */
         break;
         }
 
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((reason = sim_process_event ()))
             break;
         }
@@ -383,7 +383,7 @@ while (reason == 0) {                                   /* loop until halted */
         }
     PC = (PC + 1) & 07777;                              /* increment PC */
     int_req = int_req | INT_NO_ION_PENDING;             /* clear ION delay */
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
 
 /* Instruction decoding.
 

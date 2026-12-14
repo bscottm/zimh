@@ -386,7 +386,7 @@ while (reason == 0) {                                   /* loop until halted */
         return SCPE_STOP;
         }
 
-    if (sim_interval <= 0) {                            /* event queue? */
+    if (sim_burst_expired()) {                            /* event queue? */
         if ((reason = sim_process_event ()))            /* process */
             break;
         int_reqhi = api_findreq ();                     /* recalc int req */
@@ -400,7 +400,7 @@ while (reason == 0) {                                   /* loop until halted */
         chan_req = chan_testact ();                     /* recalc chan act */
         }
 
-    sim_interval = sim_interval - 1;                    /* count down */
+    sim_burst_consume(1);                    /* count down */
     if (ion && !ion_defer && int_reqhi) {               /* int request? */
         pa = int_vec[int_reqhi];                        /* get vector */
         if (pa == 0) {                                  /* bad value? */
@@ -457,7 +457,7 @@ while (reason == 0) {                                   /* loop until halted */
                         reason = STOP_UBKPT;            /* stop simulation */
                         break;
                     }
-                sim_interval++;                         /* don't count non-executed instruction */
+                sim_burst_refund(1);                         /* don't count non-executed instruction */
                 break;
                 }
             }

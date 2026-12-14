@@ -27,6 +27,8 @@ static size_t simh_test_clock_value_count = 0;
 static size_t simh_test_clock_value_index = 0;
 static uint64_t simh_test_clock_auto_msec = 0;
 static uint32_t simh_test_clock_auto_step_msec = 0;
+static int simh_test_clock_stall_call = 0;      /* clock read that stalls; 0 = none */
+static uint32_t simh_test_clock_stall_msec = 0; /* how long the stall is */
 static int simh_test_clock_service_calls = 0;
 static int simh_test_target_service_calls = 0;
 
@@ -79,6 +81,8 @@ static int simh_test_clock_gettime_stub (int clock_id, struct timespec *tp)
         *tp = simh_test_clock_values[simh_test_clock_value_index++];
     else if ((tp != NULL) && (simh_test_clock_auto_step_msec != 0)) {
         simh_test_clock_auto_msec += simh_test_clock_auto_step_msec;
+        if (simh_test_clock_calls == simh_test_clock_stall_call)
+            simh_test_clock_auto_msec += simh_test_clock_stall_msec; /* the thread lost the CPU here */
         tp->tv_sec = (time_t)(simh_test_clock_auto_msec / 1000u);
         tp->tv_nsec = (long)((simh_test_clock_auto_msec % 1000u) * 1000000u);
     }
@@ -115,6 +119,8 @@ static int setup_sim_timer_fixture (void **state)
     simh_test_clock_value_index = 0;
     simh_test_clock_auto_msec = 0;
     simh_test_clock_auto_step_msec = 0;
+    simh_test_clock_stall_call = 0;
+    simh_test_clock_stall_msec = 0;
     simh_test_clock_service_calls = 0;
     simh_test_target_service_calls = 0;
     sim_time_reset_test_hooks ();
@@ -146,6 +152,8 @@ static void sim_timer_reset_scripted_host_time (void)
     simh_test_clock_value_index = 0;
     simh_test_clock_auto_msec = 0;
     simh_test_clock_auto_step_msec = 0;
+    simh_test_clock_stall_call = 0;
+    simh_test_clock_stall_msec = 0;
 }
 
 /* Restore the default shared time hooks after a test case completes. */
@@ -213,7 +221,7 @@ static void sim_timer_reset_initialized_host_timing (void)
 static void sim_timer_process_due_throttle_event (int32_t catchup)
 {
     assert_true (sim_is_active (&sim_throttle_unit));
-    sim_interval = -catchup;
+    sim_burst_set(-catchup);
     assert_int_equal (sim_process_event (), SCPE_OK);
 }
 
@@ -424,6 +432,26 @@ static void test_sim_timer_init_measures_host_timing_with_hooks (void **state)
     assert_ptr_equal (rtcs[0].timer_unit, &sim_timer_units[0]);
     assert_ptr_equal (rtcs[SIM_NTIMERS].timer_unit,
                       &sim_timer_units[SIM_NTIMERS]);
+
+    /* One long stall (the thread losing the CPU) at any point of the
+       measurement must not change what is measured. It used to: a stall in
+       the clock-resolution probe became the reported resolution, and one in
+       a sleep sample skewed the average. */
+    {
+        int baseline_calls = simh_test_clock_calls;
+
+        for (int stall_at = 1; stall_at <= baseline_calls; stall_at++) {
+            sim_timer_reset_scripted_host_time ();
+            simh_test_clock_auto_step_msec = 1;
+            simh_test_clock_stall_call = stall_at;
+            simh_test_clock_stall_msec = 204;
+
+            assert_false (sim_timer_init ());
+            assert_true (sim_timer_idle_capable (&host_sleep_ms, &host_tick_ms));
+            assert_int_equal (host_sleep_ms, 1);
+            assert_int_equal (host_tick_ms, 1);
+        }
+    }
 }
 
 /* Verify public calibrated-timer queries return the documented defaults
@@ -662,11 +690,11 @@ static void test_sim_stop_timer_services_migrates_clock_queues (void **state)
                       SCPE_OK);
     assert_int_equal (sim_clock_coschedule_tmr (&fixture->target_unit, 0, 3),
                       SCPE_OK);
-    sim_interval = -5;
+    sim_burst_set(-5);
 
     sim_stop_timer_services ();
 
-    assert_true (sim_interval >= 0);
+    assert_true (sim_burst_left() >= 0);
     assert_false (sim_is_active (&sim_timer_units[0]));
     assert_true (sim_is_active (&fixture->clock_unit));
     assert_true (sim_is_active (&fixture->target_unit));
@@ -808,7 +836,7 @@ static void test_sim_timer_activate_after_preserves_minimum_delay (
 
     assert_true (sim_is_active (&fixture->target_unit));
     assert_int_equal (fixture->target_unit.time, 1);
-    assert_int_equal (sim_interval, 1);
+    assert_int_equal (sim_burst_left(), 1);
 }
 
 /* Verify activation requests for already queued units leave the existing queue
@@ -843,7 +871,7 @@ static void test_sim_timer_activate_after_rejects_negative_delay (void **state)
     size_t text_size = 0;
 
     sim_is_running = true;
-    sim_interval = 1234;
+    sim_burst_set(1234);
     debug_stream = sim_tmpfile();
     assert_non_null (debug_stream);
     sim_deb = debug_stream;
@@ -864,7 +892,7 @@ static void test_sim_timer_activate_after_rejects_negative_delay (void **state)
     assert_non_null (strstr (debug_text, "negative delay"));
     assert_false (sim_is_active (&fixture->target_unit));
     assert_null (sim_clock_queue_head ());
-    assert_int_equal (sim_interval, 1234);
+    assert_int_equal (sim_burst_left(), 1234);
 
     fclose (debug_stream);
     free (debug_text);
@@ -881,7 +909,7 @@ static void test_sim_activate_after_d_rejects_negative_delay (void **state)
     size_t text_size = 0;
 
     sim_is_running = true;
-    sim_interval = 4321;
+    sim_burst_set(4321);
 
     assert_int_equal (
         simh_test_capture_stdout (sim_timer_try_negative_public_activation,
@@ -892,7 +920,7 @@ static void test_sim_activate_after_d_rejects_negative_delay (void **state)
     assert_non_null (strstr (text, "Negative timer activation delay"));
     assert_false (sim_is_active (&fixture->target_unit));
     assert_null (sim_clock_queue_head ());
-    assert_int_equal (sim_interval, 4321);
+    assert_int_equal (sim_burst_left(), 4321);
 
     free (text);
 }
@@ -920,7 +948,7 @@ static void test_sim_activate_after_abs_d_rejects_negative_delay_before_cancel (
     assert_non_null (strstr (text, "Negative timer activation delay"));
     assert_true (sim_is_active (&fixture->target_unit));
     assert_int_equal (fixture->target_unit.time, 10);
-    assert_int_equal (sim_interval, 10);
+    assert_int_equal (sim_burst_left(), 10);
 
     free (text);
 }
@@ -1017,7 +1045,7 @@ static void test_sim_cancel_reports_stale_timer_unit_marker (void **state)
 
     assert_true (sim_is_active (&fixture->target_unit));
     assert_int_equal (sim_activate_time (&fixture->target_unit), 101);
-    assert_int_equal (sim_interval, 100);
+    assert_int_equal (sim_burst_left(), 100);
 }
 
 /* Verify direct activation time helpers report inactive units and active
@@ -1219,12 +1247,12 @@ static void test_sim_idle_without_calibrated_timer_counts_single_cycle (
 {
     (void)state;
 
-    sim_interval = 100;
+    sim_burst_set(100);
     sim_idle_enab = false;
     rtcs[0].elapsed = SIM_IDLE_STDFLT;
 
     assert_false (sim_idle (0, 7));
-    assert_int_equal (sim_interval, 93);
+    assert_int_equal (sim_burst_left(), 93);
 }
 
 /* Verify idling rejects out-of-range timer numbers before indexing the timer
@@ -1233,11 +1261,11 @@ static void test_sim_idle_rejects_invalid_timer_number (void **state)
 {
     (void)state;
 
-    sim_interval = 100;
+    sim_burst_set(100);
     sim_idle_enab = true;
 
     assert_false (sim_idle (SIM_NTIMERS + 1, 7));
-    assert_int_equal (sim_interval, 93);
+    assert_int_equal (sim_burst_left(), 93);
 }
 
 /* Verify idling performs a deterministic sleep when the timer is stable and
@@ -1271,7 +1299,7 @@ static void test_sim_idle_sleeps_for_idle_capable_event (void **state)
     assert_int_equal (simh_test_last_sleep_req.tv_sec, 0);
     assert_int_equal (simh_test_last_sleep_req.tv_nsec, 100000000L);
     assert_int_equal (rtcs[0].clock_time_idled, 100);
-    assert_true (sim_interval < 1000);
+    assert_true (sim_burst_left() < 1000);
 }
 
 /* Verify an uncalibrated requested timer falls back to the calibrated timer
@@ -1305,7 +1333,7 @@ static void test_sim_idle_accelerates_pending_catchup_tick (void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
 
-    sim_interval = 100;
+    sim_burst_set(100);
     sim_idle_enab = true;
     rtcs[0].elapsed = SIM_IDLE_STDFLT;
     rtcs[0].clock_catchup_pending = true;
@@ -1316,7 +1344,7 @@ static void test_sim_idle_accelerates_pending_catchup_tick (void **state)
 
     assert_true (sim_is_active (&sim_timer_units[0]));
     assert_int_equal (sim_activate_time (&sim_timer_units[0]), 1);
-    assert_int_equal (sim_interval, -7);
+    assert_int_equal (sim_burst_left(), -7);
 }
 
 /* Verify catch-up detection prevents idling and schedules an overdue clock
@@ -1325,7 +1353,7 @@ static void test_sim_idle_schedules_overdue_catchup_tick (void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
 
-    sim_interval = 100;
+    sim_burst_set(100);
     sim_idle_enab = true;
     rtcs[0].elapsed = SIM_IDLE_STDFLT;
     rtcs[0].clock_catchup_eligible = true;
@@ -1343,7 +1371,7 @@ static void test_sim_idle_schedules_overdue_catchup_tick (void **state)
     assert_true (rtcs[0].clock_catchup_pending);
     assert_true (sim_is_active (&sim_timer_units[0]));
     assert_int_equal (sim_activate_time (&sim_timer_units[0]), 1);
-    assert_int_equal (sim_interval, -7);
+    assert_int_equal (sim_burst_left(), -7);
 }
 
 /* Verify idling refuses waits shorter than the useful minimum without calling
@@ -1352,7 +1380,7 @@ static void test_sim_idle_rejects_too_short_wait (void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
 
-    sim_interval = 1;
+    sim_burst_set(1);
     sim_idle_enab = true;
     rtcs[0].elapsed = SIM_IDLE_STDFLT;
     fixture->target_unit.flags = UNIT_IDLE;
@@ -1361,7 +1389,7 @@ static void test_sim_idle_rejects_too_short_wait (void **state)
     assert_false (sim_idle (0, 1));
 
     assert_int_equal (simh_test_sleep_calls, 0);
-    assert_int_equal (sim_interval, 0);
+    assert_int_equal (sim_burst_left(), 0);
 }
 
 /* Verify idling fails after setup if the calibrated timer cannot produce a
@@ -1370,7 +1398,7 @@ static void test_sim_idle_rejects_timer_without_cycle_rate (void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
 
-    sim_interval = 1000;
+    sim_burst_set(1000);
     sim_idle_enab = true;
     rtcs[0].currd = 1;
     rtcs[0].elapsed = SIM_IDLE_STDFLT;
@@ -1380,7 +1408,7 @@ static void test_sim_idle_rejects_timer_without_cycle_rate (void **state)
     assert_false (sim_idle (0, 7));
 
     assert_int_equal (simh_test_sleep_calls, 0);
-    assert_int_equal (sim_interval, 993);
+    assert_int_equal (sim_burst_left(), 993);
 }
 
 /* Verify catch-up eligible idling uses the pending fraction of a clock tick

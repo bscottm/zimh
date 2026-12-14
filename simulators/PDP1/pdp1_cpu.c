@@ -550,7 +550,7 @@ else sbs_lvl = sbs_req = sbs_enb = sbs_act = 0;         /* no, clr SBS sys */
 reason = 0;
 while (reason == 0) {                                   /* loop until halted */
 
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((reason = sim_process_event ()))
             break;
         sbs_lvl = sbs_eval ();                          /* eval sbs system */
@@ -597,7 +597,7 @@ while (reason == 0) {                                   /* loop until halted */
     IR = MB;                                            /* save in IR */
     PC = INCR_ADDR (PC);                                /* increment PC */
     xct_count = 0;                                      /* track XCT's */
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
     if (hst_lnt) {                                      /* history enabled? */
         hst_p = (hst_p + 1);                            /* next entry */
         if (hst_p >= hst_lnt)
@@ -1176,7 +1176,7 @@ while (reason == 0) {                                   /* loop until halted */
                         reason = STOP_WAIT;             /* no, CPU hangs */
                         break;
                         }
-                    sim_interval = 0;                   /* force event */
+                    sim_event_execute_now();                   /* force event */
                     }
                 break;                                  /* skip iot */
                 }

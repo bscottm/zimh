@@ -2514,9 +2514,14 @@ t_stat sim_instr(void)
 
         aio_check_event();
 
-        if (sim_interval-- <= 0) {
-            if ((stop_reason = sim_process_event())) {
-                break;
+        {
+            bool burst_was_expired = sim_burst_expired(); /* tested before this instruction is counted */
+
+            sim_burst_consume(1);
+            if (burst_was_expired) {
+                if ((stop_reason = sim_process_event())) {
+                    break;
+                }
             }
         }
 

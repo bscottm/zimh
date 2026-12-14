@@ -948,8 +948,8 @@
 
 #define sim_idle(timer,decrement) \
           if (sim_idle (timer, decrement) == true     /* [workaround] idle the simulator; if idling occurred */ \
-            && sim_interval < 0)                      /* [workaround]   and the time interval is negative */ \
-              sim_interval = 0                        /* [workaround]     then reset it to zero */
+            && sim_burst_left() < 0)                      /* [workaround]   and the time interval is negative */ \
+              sim_burst_expire()                      /* [workaround]     then end the burst, keeping time */
 
 
 
@@ -2053,7 +2053,7 @@ while (status == SCPE_OK) {                             /* execute until simulat
 
     err_PR = PR;                                        /* save P for error recovery */
 
-    if (sim_interval <= 0) {                            /* if an event is pending */
+    if (sim_burst_expired()) {                            /* if an event is pending */
         status = sim_process_event ();                  /*   then call the event service */
 
         if (status != SCPE_OK)                          /* if the service failed */
@@ -2159,7 +2159,7 @@ while (status == SCPE_OK) {                             /* execute until simulat
         }
 
 
-    sim_interval = sim_interval - 1;                    /* count the instruction */
+    sim_burst_consume(1);                    /* count the instruction */
 
     status = machine_instruction (interrupt_acknowledge,    /* execute one machine instruction */
                                   &idle_save);

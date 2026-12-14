@@ -446,7 +446,7 @@ const char *sim_prog_name = NULL;                       /* pointer to the execut
                                                         /* Executable's prefix, e.g, "zimh-" */
 const char *sim_prog_prefix = SIM_EXE_PREFIX(ZIMH_EXECUTABLE_PREFIX);
 DEVICE *sim_dflt_dev = NULL;
-int32_t sim_interval = 0;
+int32_t sim_burst_count_ = 0;                           /* private to the burst API in scp.h */
 const char *sim_vm_interval_units = "instructions";     /* Simulator can change to "cycles" as needed */
 const char *sim_vm_step_unit = "instruction";           /* Simulator can change */
 int32_t sim_switches = 0;
@@ -7984,7 +7984,7 @@ void int_handler (int sig)
 stop_cpu = true;
 if (sig == SIGTERM)
     sigterm_received = true;
-sim_interval = 0;               /* Minimize when stop_cpu gets noticed */
+sim_event_execute_now();               /* Minimize when stop_cpu gets noticed */
 }
 
 /* Examine/deposit commands
@@ -10035,13 +10035,13 @@ if (stop_cpu) {                                         /* stop CPU? */
     return SCPE_STOP;
     }
 sim_aio_update_queue();
-if (sim_interval > 0) {
-    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Interval not yet expired: %d\n", sim_interval);
+if (!sim_burst_expired()) {
+    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Interval not yet expired: %d\n", sim_burst_left());
     return SCPE_OK;
     }
 if (sim_clock_queue_head () == NULL) {                  /* queue empty? */
-    sim_equeue_idle_burst ();                           /* start a new idle burst */
-    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Queue Empty New Interval = %d\n", sim_interval);
+    sim_equeue_rearm ();                           /* start a new idle burst */
+    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Queue Empty New Interval = %d\n", sim_burst_left());
     return SCPE_OK;
     }
 sim_processing_event = true;
@@ -10081,12 +10081,13 @@ while ((uptr = sim_equeue_pop_due ()) != NULL) {        /* next due event? */
     if ((reason != SCPE_OK) || stop_cpu)                /* stop processing events? */
         break;
     }
+sim_equeue_rearm ();                                    /* nothing due (or stopped): start the next burst */
 
 if (sim_clock_queue_head () == NULL) {                  /* queue empty? */
-    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d\n", sim_interval);
+    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d\n", sim_burst_left());
     }
 else
-    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d(%s)\n", sim_interval, sim_uname(sim_clock_queue_head ()));
+    sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Processing Queue Complete New Interval = %d(%s)\n", sim_burst_left(), sim_uname(sim_clock_queue_head ()));
 
 if ((reason == SCPE_OK) && stop_cpu) {
     stop_cpu = false;
@@ -11686,10 +11687,10 @@ for (i = 0; i < dptr->numunits; i++) {
     if (t != (int32_t)(i + 1))
         return sim_messagef (SCPE_IERR, "sim_activate_time() unexpected result for unit %d: %d\n", i, t);
     }
-sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_interval, sim_gtime ());
+sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_burst_left(), sim_gtime ());
 /* check test unit events with negative sim_interval: all are overdue, so all are due now */
-sim_interval = -((int32_t)dptr->numunits);
-sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_interval, sim_gtime ());
+sim_burst_set(-((int32_t)dptr->numunits));
+sim_printf ("sim_interval = %d, sim_gtime = %.0f\n", sim_burst_left(), sim_gtime ());
 for (i = 0; i < dptr->numunits; i++) {
     int32_t t = sim_activate_time (&dptr->units[i]);
 
@@ -11699,7 +11700,7 @@ for (i = 0; i < dptr->numunits; i++) {
 r = sim_process_event ();
 if (r != SCPE_OK)
     return sim_messagef (SCPE_IERR, "sim_process_event() unexpected result: %s\n", sim_error_text (r));
-sim_printf ("after sim_process_event() sim_interval = %d, sim_gtime = %.0f\n", sim_interval, sim_gtime ());
+sim_printf ("after sim_process_event() sim_interval = %d, sim_gtime = %.0f\n", sim_burst_left(), sim_gtime ());
 /* check to make sure that all units have fired */
 for (i = 0; i < dptr->numunits; i++) {
     int32_t t = sim_activate_time (&dptr->units[i]);
@@ -11725,7 +11726,7 @@ if (active != dptr->numunits)
     return sim_messagef (SCPE_IERR, "unexpected count %d of active/queued units - expected %d\n", active, (int)dptr->numunits);
 /* advance sim_interval by an amount that should leave one event queued next time: the events are
    due 1, 2, ... numunits instructions from now, and this advances time to numunits - 1 */
-sim_interval = -((int32_t)dptr->numunits - 2);
+sim_burst_set(-((int32_t)dptr->numunits - 2));
 r = sim_process_event ();
 if (r != SCPE_OK)
     return sim_messagef (SCPE_IERR, "sim_process_event() unexpected result: %s\n", sim_error_text (r));
@@ -11738,7 +11739,7 @@ if (active != 1)
 r = sim_activate_after (dptr->units, 10);
 if (r != SCPE_OK)
     return sim_messagef (SCPE_IERR, "sim_activate_after() unexpected result: %s\n", sim_error_text (r));
-sim_interval = -1;  /* This should cover the remaining event on the last unit from above and leave the timer based one */
+sim_burst_set(-1);  /* This should cover the remaining event on the last unit from above and leave the timer based one */
 r = sim_process_event ();
 if (r != SCPE_OK)
     return sim_messagef (SCPE_IERR, "sim_process_event() unexpected result: %s\n", sim_error_text (r));

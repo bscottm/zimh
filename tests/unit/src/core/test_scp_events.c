@@ -107,7 +107,7 @@ static UNIT *unit_at(size_t index)
 /* Execute `count` instructions, then give events their chance to fire. */
 static t_stat run_instructions(int32_t count)
 {
-    sim_interval -= count;
+    sim_burst_consume(count);
     return sim_process_event();
 }
 
@@ -122,7 +122,7 @@ static void test_activation_orders_events_by_time(void **state)
 
     assert_int_equal(sim_qcount(), 3);
     assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
-    assert_int_equal(sim_interval, 10);
+    assert_int_equal(sim_burst_left(), 10);
     assert_int_equal(sim_activate_time(unit_at(1)), 11); /* time + 1 */
     assert_int_equal(sim_activate_time(unit_at(2)), 21);
     assert_int_equal(sim_activate_time(unit_at(0)), 31);
@@ -164,7 +164,7 @@ static void test_equal_absolute_times_fire_in_activation_order(void **state)
     (void)state;
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    sim_interval -= 4; /* now 6 instructions from unit 0 */
+    sim_burst_consume(4); /* now 6 instructions from unit 0 */
     assert_int_equal(sim_activate(unit_at(1), 6), SCPE_OK);
 
     assert_int_equal(run_instructions(6), SCPE_OK);
@@ -189,7 +189,7 @@ static void test_process_event_fires_only_due_events(void **state)
     assert_int_equal(sim_qcount(), 1);
     assert_false(sim_is_active(unit_at(0)));
     assert_true(sim_is_active(unit_at(1)));
-    assert_int_equal(sim_interval, 15);
+    assert_int_equal(sim_burst_left(), 15);
     assert_int_equal(sim_activate_time(unit_at(1)), 16);
     assert_float_equal(sim_gtime() - start, 10.0, 0.0);
 }
@@ -202,7 +202,7 @@ static void test_process_event_waits_for_countdown(void **state)
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(run_instructions(9), SCPE_OK);
     assert_int_equal(service_calls, 0);
-    assert_int_equal(sim_interval, 1);
+    assert_int_equal(sim_burst_left(), 1);
     assert_true(sim_is_active(unit_at(0)));
 
     assert_int_equal(run_instructions(1), SCPE_OK);
@@ -218,11 +218,11 @@ static void test_gtime_counts_executed_instructions(void **state)
     (void)state;
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    sim_interval -= 7;
+    sim_burst_consume(7);
     assert_float_equal(sim_gtime() - start, 7.0, 0.0);
-    assert_int_equal(sim_interval, 3);
+    assert_int_equal(sim_burst_left(), 3);
     assert_float_equal(sim_gtime() - start, 7.0, 0.0);
-    assert_int_equal(sim_interval, 3);
+    assert_int_equal(sim_burst_left(), 3);
     assert_int_equal(sim_activate_time(unit_at(0)), 4);
 }
 
@@ -234,11 +234,11 @@ static void test_gtime_with_empty_queue(void **state)
     (void)state;
 
     assert_int_equal(run_instructions(0), SCPE_OK);
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
     start = sim_gtime();
-    sim_interval -= 100;
+    sim_burst_consume(100);
     assert_float_equal(sim_gtime() - start, 100.0, 0.0);
-    assert_int_equal(sim_interval, NOQUEUE_WAIT - 100);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT - 100);
 }
 
 /* Processing an empty queue restarts the idle burst. */
@@ -246,9 +246,9 @@ static void test_process_event_with_empty_queue(void **state)
 {
     (void)state;
 
-    sim_interval = 0;
+    sim_event_execute_now();
     assert_int_equal(sim_process_event(), SCPE_OK);
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
     assert_int_equal(sim_qcount(), 0);
 }
 
@@ -304,12 +304,12 @@ static void test_cancel_head_event_moves_countdown(void **state)
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 25), SCPE_OK);
-    sim_interval -= 4;
+    sim_burst_consume(4);
 
     assert_int_equal(sim_cancel(unit_at(0)), SCPE_OK);
 
     assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
-    assert_int_equal(sim_interval, 21); /* 25 minus the 4 already executed */
+    assert_int_equal(sim_burst_left(), 21); /* 25 minus the 4 already executed */
     assert_int_equal(sim_activate_time(unit_at(1)), 22);
 }
 
@@ -349,7 +349,7 @@ static void test_cancel_last_event_empties_queue(void **state)
 
     assert_null(sim_clock_queue_head());
     assert_int_equal(sim_qcount(), 0);
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
     assert_int_equal(sim_activate_time(unit_at(0)), 0);
 }
 
@@ -418,7 +418,7 @@ static void test_late_check_catches_up_due_events(void **state)
     assert_int_equal((int)service_order[1], 1);
     assert_int_equal(sim_qcount(), 1);
     assert_true(sim_is_active(unit_at(2)));
-    assert_true(sim_interval > 0);
+    assert_true(!sim_burst_expired());
 }
 
 /* A late check that fires the last queued event leaves an empty queue. This
@@ -432,7 +432,7 @@ static void test_late_check_of_last_event_empties_queue(void **state)
     assert_int_equal(run_instructions(13), SCPE_OK); /* interval is now -3 */
     assert_int_equal(service_calls, 1);
     assert_null(sim_clock_queue_head());
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
 /* The same, with several late events and the last one ending the queue. */
@@ -448,7 +448,7 @@ static void test_late_check_of_all_events_empties_queue(void **state)
     assert_int_equal((int)service_order[0], 0);
     assert_int_equal((int)service_order[1], 1);
     assert_null(sim_clock_queue_head());
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
 /* A service routine may queue another event, which waits its own turn. */
@@ -471,7 +471,7 @@ static void test_service_can_activate_another_unit(void **state)
     assert_int_equal(run_instructions(10), SCPE_OK);
     assert_int_equal(service_calls, 1);
     assert_true(sim_is_active(unit_at(1)));
-    assert_int_equal(sim_interval, 7);
+    assert_int_equal(sim_burst_left(), 7);
 
     assert_int_equal(run_instructions(7), SCPE_OK);
     assert_int_equal(service_calls, 2);
@@ -503,13 +503,13 @@ static void test_forced_check_runs_earliest_event(void **state)
 
     assert_int_equal(sim_activate(unit_at(0), 100), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 200), SCPE_OK);
-    sim_interval = 0;
+    sim_event_execute_now();
     assert_int_equal(sim_process_event(), SCPE_OK);
 
     assert_int_equal(service_calls, 1);
     assert_int_equal((int)service_order[0], 0);
     assert_float_equal(sim_gtime() - start, 100.0, 0.0);
-    assert_int_equal(sim_interval, 100); /* unit 1 is 100 further on */
+    assert_int_equal(sim_burst_left(), 100); /* unit 1 is 100 further on */
 }
 
 /* An event due later than an event queued by a service routine still waits. */
@@ -521,7 +521,7 @@ static void test_events_queued_by_service_wait_their_turn(void **state)
     assert_int_equal(sim_activate(unit_at(2), 50), SCPE_OK);
     unit_at(0)->action = chaining_svc; /* queues unit 1, 7 instructions on */
     assert_int_equal(run_instructions(5), SCPE_OK);
-    assert_int_equal(sim_interval, 7);
+    assert_int_equal(sim_burst_left(), 7);
     assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
 }
 
@@ -551,45 +551,54 @@ static void test_rtime_rolls_over(void **state)
 
     sim_equeue_set_time(4294967296.0 + 7.0, 100);
     assert_int_equal(sim_grtime(), 100);
-    sim_interval -= 5;
+    sim_burst_consume(5);
     assert_int_equal(sim_grtime(), 105);
     sim_equeue_set_time(4294967296.0 - 2.0, 0xFFFFFFFEu);
-    sim_interval -= 5;
+    sim_burst_consume(5);
     assert_int_equal(sim_grtime(), 3);
 }
 
-/* Clamping a negative countdown keeps the time and stops the catching up. */
-static void test_clamp_interval_keeps_time(void **state)
+/* Expiring the burst when the check is late keeps the time (so nothing is lost)
+ * and leaves the overdue event for the next check. */
+static void test_burst_expire_keeps_time_when_late(void **state)
 {
     double start = sim_gtime();
 
     (void)state;
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    sim_interval -= 15;
+    sim_burst_consume(15);
     assert_float_equal(sim_gtime() - start, 15.0, 0.0);
 
-    sim_equeue_clamp_interval();
-    assert_int_equal(sim_interval, 0);
+    sim_burst_expire();
+    assert_int_equal(sim_burst_left(), 0);
     assert_float_equal(sim_gtime() - start, 15.0, 0.0);
 
-    sim_equeue_clamp_interval(); /* already clamped: no change */
-    assert_int_equal(sim_interval, 0);
+    sim_burst_expire(); /* already expired: no change */
+    assert_int_equal(sim_burst_left(), 0);
     assert_float_equal(sim_gtime() - start, 15.0, 0.0);
     assert_int_equal(sim_process_event(), SCPE_OK);
     assert_int_equal(service_calls, 1);
 }
 
-/* Clamping a countdown that has not expired does nothing. */
-static void test_clamp_interval_ignores_positive_interval(void **state)
+/* Expiring the burst early, unlike sim_event_execute_now(), does not move
+ * time or run an event that is not due: the next check just re-arms. */
+static void test_burst_expire_does_not_run_events_that_are_not_due(void **state)
 {
+    double start = sim_gtime();
+
     (void)state;
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    sim_equeue_clamp_interval();
-    assert_int_equal(sim_interval, 10);
-}
+    sim_burst_expire();
+    assert_true(sim_burst_expired());
 
+    assert_int_equal(sim_process_event(), SCPE_OK);
+    assert_int_equal(service_calls, 0);
+    assert_true(sim_is_active(unit_at(0)));
+    assert_float_equal(sim_gtime() - start, 0.0, 0.0);
+    assert_int_equal(sim_burst_left(), 10);
+}
 /* The queued UNITs are listed in due order, up to the limit given. */
 static void test_queue_units_lists_in_due_order(void **state)
 {
@@ -623,7 +632,7 @@ static void test_cancel_all_events(void **state)
 
     assert_null(sim_clock_queue_head());
     assert_int_equal(sim_qcount(), 0);
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
 /* Before anything has ever been queued the queue does not exist yet, and every
@@ -655,7 +664,7 @@ static void test_unqueued_unit_is_not_found(void **state)
     assert_false(sim_equeue_remaining(unit_at(1), &remaining));
     assert_true(sim_equeue_remaining(unit_at(0), &remaining));
     assert_float_equal(remaining, 10.0, 0.0);
-    assert_int_equal(sim_interval, 10);
+    assert_int_equal(sim_burst_left(), 10);
 }
 
 /* The earliest event is not popped before it is due, and is popped when it is. */
@@ -665,12 +674,12 @@ static void test_pop_due_waits_for_due_time(void **state)
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_null(sim_equeue_pop_due());
-    sim_interval -= 9;
+    sim_burst_consume(9);
     assert_null(sim_equeue_pop_due());
-    sim_interval -= 1;
+    sim_burst_consume(1);
     assert_ptr_equal(sim_equeue_pop_due(), unit_at(0));
     assert_false(sim_is_active(unit_at(0)));
-    assert_int_equal(sim_interval, NOQUEUE_WAIT);
+    assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
 /* A UNIT that is not queued has no wait. (The wait of one that is queued
@@ -689,7 +698,7 @@ static void test_activate_time_of_overdue_event(void **state)
     (void)state;
 
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
-    sim_interval -= 25;
+    sim_burst_consume(25);
     assert_int_equal(sim_activate_time(unit_at(0)), 1);
 }
 
@@ -757,8 +766,8 @@ int main(void)
         EVENT_TEST(test_events_queued_by_service_wait_their_turn),
         EVENT_TEST(test_set_time_keeps_distances),
         EVENT_TEST(test_rtime_rolls_over),
-        EVENT_TEST(test_clamp_interval_keeps_time),
-        EVENT_TEST(test_clamp_interval_ignores_positive_interval),
+        EVENT_TEST(test_burst_expire_keeps_time_when_late),
+        EVENT_TEST(test_burst_expire_does_not_run_events_that_are_not_due),
         EVENT_TEST(test_queue_units_lists_in_due_order),
         EVENT_TEST(test_cancel_all_events),
         EVENT_TEST(test_unused_queue_answers_empty),

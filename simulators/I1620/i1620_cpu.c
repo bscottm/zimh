@@ -548,12 +548,12 @@ reason = SCPE_OK;
 while (reason == SCPE_OK) {                             /* loop until halted */
 
     saved_PC = PC;                                      /* commit prev instr */
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((reason = sim_process_event ()))
             break;
         }
     if (cpuio_inp != 0) {                               /* IO in progress? */
-        sim_interval = sim_interval - 1;                /* tick & continue */
+        sim_burst_consume(1);                /* tick & continue */
         continue;
         }
 
@@ -562,7 +562,7 @@ while (reason == SCPE_OK) {                             /* loop until halted */
         break;
         }
 
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
 
 /* Instruction fetch and address decode */
 

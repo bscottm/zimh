@@ -2241,7 +2241,7 @@ static t_stat sim_instr_mmu (void) {
 
     /* main instruction fetch/decode loop */
     while (switch_cpu_now == true) {        /* loop until halted    */
-        if (sim_interval <= 0) {            /* check clock queue    */
+        if (sim_burst_expired()) {            /* check clock queue    */
             if ((reason = sim_process_event()))
                 break;
             if (clockHasChanged) {
@@ -3210,7 +3210,7 @@ static t_stat sim_instr_mmu (void) {
                     reason = STOP_HALT;
                     goto end_decode;
                 }
-                sim_interval = 0;
+                sim_event_execute_now();
                 do_SIMH_sleep();    /* reduce CPU load in busy wait */
                 break;
 
@@ -6511,7 +6511,7 @@ static t_stat sim_instr_mmu (void) {
         }
 
         PC &= ADDRMASK; /* reestablish invariant */
-        sim_interval--;
+        sim_burst_consume(1);
     }
 
     /* It we stopped processing instructions because of a switch to the other

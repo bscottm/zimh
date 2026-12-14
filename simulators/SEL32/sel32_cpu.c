@@ -1850,12 +1850,12 @@ t_stat sim_instr(void) {
 wait_loop:
     while (reason == SCPE_OK) {                     /* loop until halted */
 
-        if (sim_interval <= 0) {                    /* event queue? */
+        if (sim_burst_expired()) {                    /* event queue? */
             reason = sim_process_event();           /* process */
             if (reason != SCPE_OK) {
                 sim_debug(DEBUG_EXP, my_dev,
                     "Process Event any reason %08x interval %08x\n",
-                    reason, sim_interval);
+                    reason, sim_burst_left());
                 fflush(sim_deb);
 #ifdef DEBUG4IPU
                 DumpHist();
@@ -1873,13 +1873,13 @@ wait_loop:
         if (sim_brk_summ && sim_brk_test(PC, SWMASK('E'))) {
             reason = STOP_IBKPT;
             sim_debug(DEBUG_EXP, my_dev, "Process Event test reason %08x interval %08x\n",
-               reason, sim_interval);
-            sim_interval= 0;                        /* count down */
+               reason, sim_burst_left());
+            sim_event_execute_now();                        /* count down */
             break;
         }
 #endif
 
-        sim_interval--;                             /* count down */
+        sim_burst_consume(1);                             /* count down */
 
         if (skipinstr) {                            /* need to skip interrupt test? */
             skipinstr = 0;                          /* skip only once */
@@ -7706,7 +7706,7 @@ doahalt:
     /* Simulation halted */
     sim_debug(DEBUG_EXP, my_dev,
         "Process Event other reason %08x interval %08x\n",
-        reason, sim_interval);
+        reason, sim_burst_left());
 
     /* we need to do an actual halt here if on IPU */
     sim_debug(DEBUG_EXP, my_dev,

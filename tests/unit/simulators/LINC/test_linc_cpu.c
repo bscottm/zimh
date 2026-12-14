@@ -133,7 +133,7 @@ static void reset_cpu_fixture(void)
     memset(xl, 0, 12 * sizeof(*xl));
     restart_event_seen = 0;
     unexpected_pause_event_seen = 0;
-    sim_interval = 0;
+    sim_event_execute_now();
     sim_step = 0;
     sim_cancel(&restart_unit);
     sim_cancel(&unexpected_pause_unit);

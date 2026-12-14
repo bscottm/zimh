@@ -200,32 +200,71 @@ static bool sim_catchup_ticks = true;
 
 #define sleep1Samples 100
 
+/* The mean of the first `count` samples (which it sorts) once the lowest and
+ * highest tenth are set aside, truncated to a whole number. */
+static uint32_t _trimmed_mean_ms(uint32_t *samples, uint32_t count)
+{
+    uint32_t trim = count / 10;
+    uint64_t total = 0;
+
+    for (uint32_t i = 1; i < count; i++) { /* insertion sort: the sample set is small */
+        uint32_t value = samples[i];
+        uint32_t j = i;
+
+        while (j > 0 && samples[j - 1] > value) {
+            samples[j] = samples[j - 1];
+            j--;
+        }
+        samples[j] = value;
+    }
+    for (uint32_t i = trim; i < count - trim; i++)
+        total += samples[i];
+    return (uint32_t)(total / (count - 2 * trim));
+}
+
+/* How long, in whole milliseconds, a sleep of `request` ms takes on this host:
+ * the truncated mean of sleep1Samples sleeps, less the extremes.
+ *
+ * The extremes are set aside because they say nothing about the host. One
+ * early wake-up (a sample that rounds to 0) used to drag a plain truncated mean
+ * to 0, which means "this host cannot sleep" and aborts startup; one sleep that
+ * was descheduled for 20 ms raised it for the whole run (the same machine read
+ * 1 ms idle and up to 8 ms busy). Dropping the lowest and highest tenth
+ * removes both, and a host that really cannot sleep still reads 0.
+ *
+ * The result is truncated to whole milliseconds. A host whose 1 ms sleeps take
+ * about 1.9 ms therefore reads 2, consistently. (The plain mean sat just under
+ * 2 on such a host, so it read 1 or 2 from one start to the next, which in
+ * turn changed the idle rate and the host tick rate between runs.) */
+static uint32_t _sleep_time_ms(uint32_t (*sleeper)(uint_t), uint32_t request)
+{
+    uint32_t samples[sleep1Samples];
+
+    sleeper(2); /* Start sampling on a tick boundary */
+    for (uint32_t i = 0; i < sleep1Samples; i++)
+        samples[i] = sleeper(request);
+    return _trimmed_mean_ms(samples, sleep1Samples);
+}
+
+/* The step between a sleep of `min` ms and one of `min`+1: how much longer
+ * asking for one more millisecond makes the host sleep. At least 1: a smaller
+ * (or noisy, non-positive) answer would otherwise wrap as an unsigned value
+ * or make a caller's adjustment do nothing. */
+static uint32_t _sleep_increment_ms(uint32_t (*sleeper)(uint_t), uint32_t min)
+{
+    uint32_t longer = _sleep_time_ms(sleeper, min + 1);
+
+    return (longer > min) ? longer - min : 1;
+}
+
 static uint32_t _compute_minimum_sleep(void)
 {
-    uint32_t i, tot, tim;
-
 #if defined(MS_MIN_GRANULARITY) && (MS_MIN_GRANULARITY != 1)
-    real_sim_idle_ms_sleep(2); /* Start sampling on a tick boundary */
-    for (i = 0, tot = 0; i < sleep1Samples; i++)
-        tot += real_sim_idle_ms_sleep(1);
-    tim = tot / sleep1Samples; /* Truncated average */
-    real_sim_os_sleep_min_ms = tim;
-    real_sim_idle_ms_sleep(2); /* Start sampling on a tick boundary */
-    for (i = 0, tot = 0; i < sleep1Samples; i++)
-        tot += real_sim_idle_ms_sleep(real_sim_os_sleep_min_ms + 1);
-    tim = tot / sleep1Samples; /* Truncated average */
-    real_sim_os_sleep_inc_ms = tim - real_sim_os_sleep_min_ms;
-#endif                         /* defined(MS_MIN_GRANULARITY) && (MS_MIN_GRANULARITY != 1) */
-    sim_idle_ms_sleep(2);      /* Start sampling on a tick boundary */
-    for (i = 0, tot = 0; i < sleep1Samples; i++)
-        tot += sim_idle_ms_sleep(1);
-    tim = tot / sleep1Samples; /* Truncated average */
-    sim_os_sleep_min_ms = tim;
-    sim_idle_ms_sleep(2);      /* Start sampling on a tick boundary */
-    for (i = 0, tot = 0; i < sleep1Samples; i++)
-        tot += sim_idle_ms_sleep(sim_os_sleep_min_ms + 1);
-    tim = tot / sleep1Samples; /* Truncated average */
-    sim_os_sleep_inc_ms = tim - sim_os_sleep_min_ms;
+    real_sim_os_sleep_min_ms = _sleep_time_ms(real_sim_idle_ms_sleep, 1);
+    real_sim_os_sleep_inc_ms = _sleep_increment_ms(real_sim_idle_ms_sleep, real_sim_os_sleep_min_ms);
+#endif /* defined(MS_MIN_GRANULARITY) && (MS_MIN_GRANULARITY != 1) */
+    sim_os_sleep_min_ms = _sleep_time_ms(sim_idle_ms_sleep, 1);
+    sim_os_sleep_inc_ms = _sleep_increment_ms(sim_idle_ms_sleep, sim_os_sleep_min_ms);
     return sim_os_sleep_min_ms;
 }
 
@@ -817,12 +856,47 @@ int32_t sim_rtc_calb(uint32_t ticksper)
     return sim_rtcn_calb(ticksper, 0);
 }
 
+/* How coarse is the host clock? The smallest step seen between two distinct
+ * readings of sim_os_msec().
+ *
+ * It looks at the size of the steps in the clock's value, not at how much time
+ * passed between two of our reads, so when this thread is descheduled for a
+ * while the stall only produces one large step. Sampling goes on until enough
+ * steps have been seen, so a stall near the start cannot be the whole answer;
+ * a time limit and a read limit stop it on a clock that never advances.
+ * Returns 0 if the clock did not advance at all. */
+#define CLOCK_STEPS_WANTED 10
+#define CLOCK_PROBE_LIMIT_MS 1000
+#define CLOCK_PROBE_MAX_READS 100000000
+
+static uint32_t _measure_clock_resolution_ms(void)
+{
+    uint32_t start = sim_os_msec();
+    uint32_t last = start;
+    uint32_t resolution = 0;
+    uint32_t steps = 0;
+
+    for (uint32_t reads = 0; reads < CLOCK_PROBE_MAX_READS; reads++) {
+        uint32_t now = sim_os_msec();
+        int32_t step = (int32_t)(now - last);
+
+        if (step > 0) {
+            if (resolution == 0 || (uint32_t)step < resolution)
+                resolution = (uint32_t)step;
+            ++steps;
+        }
+        last = now; /* a backwards step (a clock adjustment) just resynchronizes */
+        if (steps >= CLOCK_STEPS_WANTED || (int32_t)(now - start) >= CLOCK_PROBE_LIMIT_MS)
+            break;
+    }
+    return resolution;
+}
+
 /* sim_timer_init - get minimum sleep time available on this host */
 
 bool sim_timer_init(void)
 {
     int tmr;
-    uint32_t clock_start, clock_last, clock_now;
 
     sim_debug(DBG_TRC, &sim_timer_dev, "sim_timer_init()\n");
     /* Clear the event queue before initializing the timer subsystem */
@@ -850,29 +924,27 @@ bool sim_timer_init(void)
     sim_idle_rate_ms = sim_os_ms_sleep_init();            /* get OS timer rate */
     sim_set_rom_delay_factor(sim_get_rom_delay_factor()); /* initialize ROM delay factor */
 
-    sim_stop_time = clock_last = clock_start = sim_os_msec();
-    sim_os_clock_resoluton_ms = 1000;
+    sim_stop_time = sim_os_msec();
+    sim_os_clock_resoluton_ms = _measure_clock_resolution_ms();
+    if ((sim_os_clock_resoluton_ms != 0) && (sim_idle_rate_ms != 0)) {
+        /* The host's tick is the shortest sleep that is a whole number of clock
+         * steps. When sleeps are shorter than a clock step, the step is the tick. */
+        uint32_t tick_ms = sim_os_clock_resoluton_ms;
 
-    uint32_t clock_diff;
-
-    do {
-        clock_now = sim_os_msec();
-        clock_diff = clock_now - clock_last;
-        if (clock_diff > 0 && clock_diff < sim_os_clock_resoluton_ms) {
-            sim_os_clock_resoluton_ms = clock_diff;
-            clock_last = clock_now;
-        }
-    } while (clock_now < clock_start + 100);
-    if ((sim_os_clock_resoluton_ms != 0) && (sim_idle_rate_ms >= sim_os_clock_resoluton_ms))
-        sim_os_tick_hz = 1000 / (sim_os_clock_resoluton_ms * (sim_idle_rate_ms / sim_os_clock_resoluton_ms));
-    else {
-        fprintf(stderr, "Can't properly determine host system clock capabilities.\n");
-        fprintf(stderr, "Minimum Host Sleep Time:       %u ms\n", sim_os_sleep_min_ms);
-        fprintf(stderr, "Minimum Host Sleep Incr Time:  %u ms\n", sim_os_sleep_inc_ms);
-        fprintf(stderr, "Host Clock Resolution:         %u ms\n", sim_os_clock_resoluton_ms);
-        fprintf(stderr, "Last clock difference:         %u\n", clock_diff);
+        if (sim_idle_rate_ms >= sim_os_clock_resoluton_ms)
+            tick_ms *= sim_idle_rate_ms / sim_os_clock_resoluton_ms;
+        sim_os_tick_hz = 1000 / tick_ms;
+        if (sim_os_tick_hz == 0) /* a tick longer than a second */
+            sim_os_tick_hz = 1;
+        return false;
     }
-    return ((sim_idle_rate_ms == 0) || (sim_os_clock_resoluton_ms == 0));
+    /* Only a host that cannot sleep for a millisecond, or whose clock does not
+     * advance, is a failure. */
+    fprintf(stderr, "Can't properly determine host system clock capabilities.\n");
+    fprintf(stderr, "Minimum Host Sleep Time:       %u ms\n", sim_os_sleep_min_ms);
+    fprintf(stderr, "Minimum Host Sleep Incr Time:  %u ms\n", sim_os_sleep_inc_ms);
+    fprintf(stderr, "Host Clock Resolution:         %u ms\n", sim_os_clock_resoluton_ms);
+    return true;
 }
 
 /* sim_timer_idle_capable - tell if the host is Idle capable and what the host OS tick size is */
@@ -1370,13 +1442,13 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
     RTC *rtc;
 
     if (tmr > SIM_NTIMERS) { /* invalid timer? */
-        sim_interval -= sin_cyc;
+        sim_burst_consume(sin_cyc);
         return false;
     }
     rtc = &rtcs[tmr];
     if (rtc->hz == 0) { /* specified timer is not running? */
         if ((sim_calb_tmr < 0) || (sim_calb_tmr > SIM_NTIMERS)) {
-            sim_interval -= sin_cyc;
+            sim_burst_consume(sin_cyc);
             return false;
         }
         tmr = (uint32_t)sim_calb_tmr; /* use calibrated timer instead */
@@ -1387,11 +1459,11 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
                   "sim_idle(tmr=%d, sin_cyc=%d) - accelerating pending catch-up tick before idling %s\n", tmr, sin_cyc,
                   sim_uname(rtc->clock_unit));
         sim_activate_abs(&sim_timer_units[tmr], 0);
-        sim_interval -= sin_cyc;
+        sim_burst_consume(sin_cyc);
         return false;
     }
     if (_rtcn_tick_catchup_check(rtc, -1)) { /* Check for slow clock tick? */
-        sim_interval -= sin_cyc;
+        sim_burst_consume(sin_cyc);
         return false;
     }
     if ((!sim_idle_enab) ||                              /* idling disabled */
@@ -1405,7 +1477,7 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
                                         ? "not stable"
                                         : ((sim_clock_queue_head() != NULL) ? sim_uname(sim_clock_queue_head()) : "")),
                   rtc->elapsed, rtc->ticks, rtc->hz);
-        sim_interval -= sin_cyc;
+        sim_burst_consume(sin_cyc);
         return false;
     }
     /*
@@ -1438,23 +1510,23 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
             sim_idle_cyc_sleep = (rtc->currd * rtc->hz) / (1000 / sim_idle_rate_ms); /* cycles per minimum sleep */
     }
     if ((sim_idle_rate_ms == 0) || (sim_idle_cyc_ms == 0)) {                         /* not possible? */
-        sim_interval -= sin_cyc;
+        sim_burst_consume(sin_cyc);
         sim_debug(DBG_IDL, &sim_timer_dev, "not possible idle_rate_ms=%d - cyc/ms=%d\n", sim_idle_rate_ms,
                   sim_idle_cyc_ms);
         return false;
     }
-    w_ms = (uint32_t)sim_interval / sim_idle_cyc_ms; /* ms to wait */
+    w_ms = (uint32_t)sim_burst_left() / sim_idle_cyc_ms; /* ms to wait */
     /* When the host system has a clock tick which is less frequent than the    */
     /* simulated system's clock, idling will cause delays which will miss       */
     /* simulated clock ticks.  To accomodate this, and still allow idling, if   */
     /* the simulator acknowledges the processing of clock ticks, then catchup   */
     /* ticks can be used to make up for missed ticks. */
     if (rtc->clock_catchup_eligible)
-        w_idle = (sim_interval * 1000) / rtc->currd; /* 1000 * pending fraction of tick */
+        w_idle = (sim_burst_left() * 1000) / rtc->currd; /* 1000 * pending fraction of tick */
     else
         w_idle = (w_ms * 1000) / sim_idle_rate_ms;   /* 1000 * intervals to wait */
     if ((w_idle < 500) || (w_ms == 0)) {             /* shorter than 1/2 the interval or */
-        sim_interval -= sin_cyc;                     /* minimal sleep time? */
+        sim_burst_consume(sin_cyc);                     /* minimal sleep time? */
         if (!in_nowait)
             sim_debug(DBG_IDL, &sim_timer_dev, "no wait, too short: %d usecs\n", w_idle);
         in_nowait = true;
@@ -1463,14 +1535,14 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
     if (w_ms > 1000) /* too long a wait (runaway calibration) */
         sim_debug(DBG_TIK, &sim_timer_dev,
                   "waiting too long: w_ms=%d usecs, w_idle=%d usecs, sim_interval=%d, rtc->currd=%d\n", w_ms, w_idle,
-                  sim_interval, rtc->currd);
+                  sim_burst_left(), rtc->currd);
     in_nowait = false;
     if (sim_clock_queue_head() == NULL)
-        sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event in %d %s\n", w_ms, sim_interval,
+        sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event in %d %s\n", w_ms, sim_burst_left(),
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event on %s in %d %s\n", w_ms,
-                  sim_uname(sim_clock_queue_head()), sim_interval, sim_vm_interval_units);
+                  sim_uname(sim_clock_queue_head()), sim_burst_left(), sim_vm_interval_units);
     cyc_since_idle = sim_gtime() - sim_idle_end_time; /* time since prior idle */
     act_ms = sim_idle_ms_sleep(w_ms);                 /* wait */
     rtc->clock_time_idled += act_ms;
@@ -1479,14 +1551,14 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
         act_cyc -= sim_idle_cyc_sleep / 2;  /* account for half an interval's worth of cycles */
     else
         act_cyc -= (int32_t)cyc_since_idle; /* account for cycles executed */
-    sim_interval = sim_interval - act_cyc;  /* count down sim_interval to reflect idle period */
+    sim_burst_consume(act_cyc);  /* count down sim_interval to reflect idle period */
     sim_idle_end_time = sim_gtime();        /* save idle completed time */
     if (sim_clock_queue_head() == NULL)
-        sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event in %d %s\n", act_ms, sim_interval,
+        sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event in %d %s\n", act_ms, sim_burst_left(),
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event on %s in %d %s\n", act_ms,
-                  sim_uname(sim_clock_queue_head()), sim_interval, sim_vm_interval_units);
+                  sim_uname(sim_clock_queue_head()), sim_burst_left(), sim_vm_interval_units);
     return true;
 }
 
@@ -2373,10 +2445,11 @@ void sim_stop_timer_services(void)
 {
     int tmr;
 
-    sim_debug(DBG_TRC, &sim_timer_dev, "sim_stop_timer_services(sim_interval=%d, sim_calb_tmr=%d)\n", sim_interval,
+    sim_debug(DBG_TRC, &sim_timer_dev, "sim_stop_timer_services(sim_interval=%d, sim_calb_tmr=%d)\n", sim_burst_left(),
               sim_calb_tmr);
 
-    sim_equeue_clamp_interval(); /* No catching up after stopping */
+    if (sim_burst_left() < 0)
+        sim_burst_expire(); /* No catching up after stopping; time is kept */
 
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         int32_t accum;

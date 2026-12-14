@@ -561,7 +561,7 @@ t_stat sim_instr (void)
 #endif /* ifndef UPDATE_BY_TIMER */
 #endif /* ifdef  GUI_SUPPORT     */
 
-        if (sim_interval <= 0) {            /* any events timed out? */
+        if (sim_burst_expired()) {            /* any events timed out? */
             if (sim_clock_queue_head() != NULL) {
                 if ((status = sim_process_event()) != 0)
                     reason = simh_status_to_stopcode(status);
@@ -600,7 +600,7 @@ t_stat sim_instr (void)
         }                                   /* end if int_req */
 
         if (wait_state) {                   /* waiting? */
-            sim_interval = 0;               /* run the clock out */
+            sim_event_execute_now();               /* run the clock out */
 
             if (ibm1130_qcount() <= (cgi ? 0 : 1)) {    /* one routine queued? we're waiting for keyboard only */
                 if (keyboard_is_busy()) {               /* we are actually waiting for a keystroke */
@@ -639,7 +639,7 @@ t_stat sim_instr (void)
 
         IR = ReadW(IAR);                    /* fetch 1st word of instruction */
         INCREMENT_IAR;
-        sim_interval = sim_interval - 1;    /* this constitutes one tick of the simulation clock */
+        sim_burst_consume(1);    /* this constitutes one tick of the simulation clock */
 
         OP  = (IR >> 11) & 0x1F;            /* opcode */
         F   = IR & 0x0400;                  /* format bit: 1 = long instr */
