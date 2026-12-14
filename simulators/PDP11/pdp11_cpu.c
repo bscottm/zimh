@@ -792,7 +792,7 @@ if (abortval == ABRT_BKPT) {
         sim_messagef (reason, "\r\n%s", sim_brk_message());
     /* Restore the PC and sim_interval. */
     PC = inst_pc;
-    sim_interval = saved_sim_interval;
+    sim_burst_set(saved_sim_interval);
     /* Restore PSW and the broken-out condition code values, provided
        FPD is not currently set.  If it is, that means the instruction
        is interruptible and breakpoints are treated as continuation
@@ -850,7 +850,7 @@ while (reason == 0)  {
         }
 
     aio_check_event();
-    if (sim_interval <= 0) {                            /* intv cnt expired? */
+    if (sim_burst_expired()) {                            /* intv cnt expired? */
         /* Make sure all intermediate state is visible in simh registers */
         PSW = get_PSW ();
         for (i = 0; i < 6; i++)
@@ -967,7 +967,7 @@ while (reason == 0)  {
        restoring is needed, both the PSW and the components that need
        to be restored are handled explicitly.  */
     inst_psw = get_PSW ();
-    saved_sim_interval = sim_interval;
+    saved_sim_interval = sim_burst_left();
     if (BPT_SUMM_PC) {                                  /* possible breakpoint */
         t_addr pa = relocC (PC, 0);                     /* relocate PC */
         if (sim_brk_test (PC, BPT_PCVIR) ||             /* Normal PC breakpoint? */
@@ -980,7 +980,7 @@ while (reason == 0)  {
         MMR2 = PC;
         }
     IR = ReadE (PC | isenable);                         /* fetch instruction */
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
     srcspec = (IR >> 6) & 077;                          /* src, dst specs */
     dstspec = IR & 077;
     srcreg = (srcspec <= 07);                           /* src, dst = rmode? */

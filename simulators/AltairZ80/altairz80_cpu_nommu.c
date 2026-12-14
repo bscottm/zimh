@@ -1024,7 +1024,7 @@ t_stat sim_instr_nommu(void) {
 
     /* main instruction fetch/decode loop */
     while (true) {                                  /* loop until halted    */
-        if (sim_interval <= 0) {                    /* check clock queue    */
+        if (sim_burst_expired()) {                    /* check clock queue    */
             if ((reason = sim_process_event()))
                 break;
         }
@@ -1036,7 +1036,7 @@ t_stat sim_instr_nommu(void) {
 
         PCX = PC;
         INCR(1);
-        sim_interval--;
+        sim_burst_consume(1);
 
         switch(RAM_PP(PC)) {
 
@@ -1666,7 +1666,7 @@ t_stat sim_instr_nommu(void) {
                     reason = STOP_HALT;
                     goto end_decode;
                 }
-                sim_interval = 0;
+                sim_event_execute_now();
                 break;
 
             case 0x77:      /* LD (HL),A */

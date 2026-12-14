@@ -214,7 +214,7 @@ t_stat sim_instr_m68k(void) {
     t_stat reason = SCPE_OK;
     m68k_viewToCPU();
     while (true) {
-        if (sim_interval <= 0) {                            /* check clock queue    */
+        if (sim_burst_expired()) {                            /* check clock queue    */
             if ((reason = sim_process_event()))
                 break;
             m68k_input_device_update();
@@ -225,7 +225,7 @@ t_stat sim_instr_m68k(void) {
             break;
         }
         PCX = m68k_get_reg(NULL, M68K_REG_PC);
-        sim_interval--;
+        sim_burst_consume(1);
         m68k_execute(1);
         if (stop_cpu) {
             reason = SCPE_STOP;
@@ -307,7 +307,7 @@ static uint32_t MC6850_data_read(void) {
     } else
         ch = sim_poll_kbd();
     while ((ch <= 0) && (!stop_cpu)) {
-        sim_interval -= KBD_POLL_WAIT;  // ensure progress
+        sim_burst_consume(KBD_POLL_WAIT);  // ensure progress
         if (SIMHSleep)
             sim_os_ms_sleep(SIMHSleep);
         ch = sim_poll_kbd();

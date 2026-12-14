@@ -1178,7 +1178,7 @@ chan_fetch(int chan)
     uint32_t            loc = location[chan];
     uint64_t            temp;
 
-    sim_interval--;
+    sim_burst_consume(1);
     chan_info[chan] &= ~CHAN_START;
     if (loc < MEMSIZE)
         temp = M[loc];

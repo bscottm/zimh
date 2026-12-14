@@ -349,7 +349,7 @@ void set_cpuint(int32_t int_num)
 /* instruction simulator */
 int32_t sim_instr(void)
 {
-    extern int32_t sim_interval;
+    extern int32_t sim_burst_left();
     uint32_t OP, DAR, reason, adr;
     int i;
     InstHistory *hst_ent = NULL;
@@ -375,7 +375,7 @@ int32_t sim_instr(void)
             sim_printf("\n");
         }
 
-        if (sim_interval <= 0) {        /* check clock queue */
+        if (sim_burst_expired()) {        /* check clock queue */
             if ((reason = sim_process_event()))
                 break;
         }
@@ -442,7 +442,7 @@ int32_t sim_instr(void)
                 hst_p = 0;
         }
 
-        sim_interval--;                 /* countdown clock */
+        sim_burst_consume(1);                 /* countdown clock */
         PCY = PCX = PC;
 
         IR = OP = fetch_byte(0);        /* instruction fetch */

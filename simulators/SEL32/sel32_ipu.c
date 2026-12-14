@@ -6851,7 +6851,7 @@ doahalt:
     /* Simulation halted */
     sim_debug(DEBUG_EXP, my_dev,
         "Process Event other reason %08x interval %08x\n",
-        reason, sim_interval);
+        reason, sim_burst_left());
 
     /* we need to do an actual halt here if on IPU */
     sim_debug(DEBUG_EXP, my_dev,

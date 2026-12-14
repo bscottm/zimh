@@ -49,15 +49,74 @@ static int sim_time_clock_gettime_default(int clock_id, struct timespec *tp)
 #endif
 }
 
+/* Convert a sleep request to 100ns ticks (the Windows timer unit), rounding
+   up so a sleep is never shorter than asked. Negative requests are 0 and
+   huge ones saturate. */
+int64_t sim_time_timespec_to_100ns(const struct timespec *req)
+{
+    const int64_t max_sec = INT64_MAX / 10000000LL - 1;
+    int64_t sec = (int64_t)req->tv_sec;
+    int64_t nsec = (int64_t)req->tv_nsec;
+
+    if (sec < 0 || (sec == 0 && nsec <= 0))
+        return 0;
+    if (sec > max_sec)
+        return max_sec * 10000000LL;
+    if (nsec < 0)
+        nsec = 0;
+    return sec * 10000000LL + (nsec + 99) / 100;
+}
+
+#if defined(_WIN32)
+
+#    ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#        define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#    endif
+
+/* Sleep on this thread's high-resolution waitable timer. Sleep(1) with
+   timeBeginPeriod(1) takes about 1.9 ms on a typical host and wakes on
+   scheduler ticks; the high-resolution timer takes about 1.5 ms with a
+   tight spread. Each thread lazily creates its own timer (the handle is
+   kept until the thread exits). Returns false if no such timer is
+   available (before Windows 10 1803), so the caller falls back to Sleep. */
+static bool sim_time_hires_sleep(int64_t ticks)
+{
+    static _Thread_local HANDLE timer = NULL;
+    static _Thread_local bool unavailable = false;
+    LARGE_INTEGER due;
+
+    if (unavailable)
+        return false;
+    if (timer == NULL) {
+        timer = CreateWaitableTimerExW(
+            NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS);
+        if (timer == NULL) {
+            unavailable = true;
+            return false;
+        }
+    }
+    due.QuadPart = -ticks; /* negative means relative to now */
+    if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+        return false;
+    return WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+}
+
+#endif
+
 /* Call the platform sleep API used for interruptible delays. */
 static int sim_time_nanosleep_default(const struct timespec *req,
                                       struct timespec *rem)
 {
 #if defined(_WIN32)
-    DWORD msec =
-        (DWORD)((req->tv_sec * 1000) + ((req->tv_nsec + 999999L) / 1000000L));
+    int64_t ticks = sim_time_timespec_to_100ns(req);
 
-    Sleep(msec);
+    if (ticks == 0 || !sim_time_hires_sleep(ticks)) {
+        DWORD msec = (DWORD)((req->tv_sec * 1000) +
+                             ((req->tv_nsec + 999999L) / 1000000L));
+
+        Sleep(msec);
+    }
     if (rem != NULL) {
         rem->tv_sec = 0;
         rem->tv_nsec = 0;

@@ -334,8 +334,8 @@ switch (opc) {                                          /* case on opcode */
                 break;
             R[2] = (R[2] - 1) & STR_LNMASK;             /* decr src length */
             R[3] = (R[3] + 1) & LMASK;                  /* next string char */
-            if (i >= sim_interval) {                    /* done with interval? */
-                sim_interval = 0;
+            if (i >= sim_burst_left()) {                    /* done with interval? */
+                sim_event_execute_now();
                 if ((r = sim_process_event ())) {       /* presumably WRU */
                     PC = fault_PC;                      /* backup up PC */
                     ABORT (r);                          /* abort flushes IB */
@@ -344,7 +344,7 @@ switch (opc) {                                          /* case on opcode */
                 if (trpirq)                             /* pending? stop */
                     ABORT (ABORT_INTR);
                 }
-            else sim_interval = sim_interval - i;
+            else sim_burst_consume(i);
             }                                           /* end for string */
         R[0] = R[0] & STR_LNMASK;
         if (match) {                                    /* if match */

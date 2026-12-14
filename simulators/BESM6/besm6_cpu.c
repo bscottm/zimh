@@ -1781,7 +1781,7 @@ t_stat sim_instr (void)
     }
     /* Main instruction fetch/decode loop */
     for (;;) {
-        if (sim_interval <= 0) {                /* check clock queue */
+        if (sim_burst_expired()) {                /* check clock queue */
             r = sim_process_event ();
             if (r) {
                 besm6_draw_panel(1);
@@ -1824,7 +1824,7 @@ t_stat sim_instr (void)
         cpu_one_inst ();                        /* one instr */
         iintr = 0;
 
-        sim_interval -= 1;                      /* count down instructions */
+        sim_burst_consume(1);                      /* count down instructions */
     }
 }
 

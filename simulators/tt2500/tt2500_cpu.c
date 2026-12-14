@@ -442,7 +442,7 @@ cpu_fetch (void)
   /* Fetch cycle. */
   IR = crm_read (PC);
   sim_debug (DBG_FET, &cpu_dev, "%04o: %06o\n", PC, IR);
-  sim_interval--;
+  sim_burst_consume(1);
 
   if (history) {
     history[history_i].PC = PC;
@@ -528,7 +528,7 @@ t_stat sim_instr (void)
 
   for (;;) {
     aio_check_event();
-    if (sim_interval <= 0) {
+    if (sim_burst_expired()) {
       if ((reason = sim_process_event()) != SCPE_OK)
         return reason;
     }

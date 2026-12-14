@@ -88,7 +88,7 @@ PC = PC & WMASK;                                        /* PC must be 16b */
 if (sim_brk_summ && sim_brk_test (PC, SWMASK ('E'))) {  /* breakpoint? */
     ABORT (STOP_IBKPT);                                 /* stop simulation */
     }
-sim_interval = sim_interval - 1;                        /* count instr */
+sim_burst_consume(1);                        /* count instr */
 
 IR = RdMemW (PC);                                       /* fetch instruction */
 PC = (PC + 2) & WMASK;                                  /* incr PC, mod 65k */

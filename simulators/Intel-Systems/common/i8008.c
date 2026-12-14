@@ -302,7 +302,7 @@ t_stat sim_instr (void)
     /* Main instruction fetch/decode loop */
 
     while (reason == 0) {                               /* loop until halted */
-        if (sim_interval <= 0) {                        /* check clock queue */
+        if (sim_burst_expired()) {                        /* check clock queue */
             if ((reason = sim_process_event ())) break;
         }
 
@@ -324,7 +324,7 @@ t_stat sim_instr (void)
 
         PC = (PC + 1) & ADDRMASK;                       /* increment PC */
 
-        sim_interval--;
+        sim_burst_consume(1);
 
         if ((OP == 0377) || ((OP & 0376) == 0)) {       /* HLT Instructions */
             reason = STOP_HALT;

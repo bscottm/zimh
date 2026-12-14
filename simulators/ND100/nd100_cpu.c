@@ -189,7 +189,7 @@ sim_instr(void)
         reason = 0;
 
 while (reason == 0) {
-        if (sim_interval <= 0)
+        if (sim_burst_expired())
                 if ((reason = sim_process_event ()))
                         break;
 
@@ -217,7 +217,7 @@ while (reason == 0) {
         IR = rdmem(regP, M_FETCH);
         oregP = regP++;
 
-        sim_interval--;
+        sim_burst_consume(1);
 
         if (regSTH & STS_TG)
                 return STOP_BP;

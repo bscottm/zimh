@@ -346,7 +346,7 @@ t_stat sim_instr (void)
     /* Main instruction fetch/decode loop */
 
     while (reason == 0) {               /* loop until halted */
-        if (sim_interval <= 0)          /* check clock queue */
+        if (sim_burst_expired())          /* check clock queue */
             if ((reason = sim_process_event ()))
                 break;
         if (NMI > 0) {                  //* NMI? */
@@ -389,7 +389,7 @@ t_stat sim_instr (void)
                 hst_p = 0;
         }
 
-        sim_interval--;
+        sim_burst_consume(1);
         IR = fetch_byte();              /* fetch instruction */
 
         /* The Big Instruction Decode Switch */

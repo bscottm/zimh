@@ -267,7 +267,7 @@ static int read_word (int unibus, t_addr addr, int *data)
   uchar_t request[8];
   uchar_t response[8];
 
-  sim_interval -= UNIBUS_MEM_CYCLE;
+  sim_burst_consume(UNIBUS_MEM_CYCLE);
 
   if ((ten11_unit[0].flags & UNIT_ATT) == 0) {
       *data = 0;
@@ -358,7 +358,7 @@ static int write_word (int unibus, t_addr addr, uint16_t data)
   uchar_t request[8];
   uchar_t response[8];
 
-  sim_interval -= UNIBUS_MEM_CYCLE;
+  sim_burst_consume(UNIBUS_MEM_CYCLE);
 
   if ((ten11_unit[0].flags & UNIT_ATT) == 0) {
       return 0;

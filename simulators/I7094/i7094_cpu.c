@@ -662,7 +662,7 @@ while (reason == SCPE_OK) {                             /* loop until error */
         break;
         }
 
-    if (sim_interval <= 0) {                            /* intv cnt expired? */
+    if (sim_burst_expired()) {                            /* intv cnt expired? */
         if ((reason = sim_process_event ()))            /* process events */
             break;
         chtr_pend = chtr_eval (NULL);                   /* eval chan traps */
@@ -706,7 +706,7 @@ while (reason == SCPE_OK) {                             /* loop until error */
             continue;
         }
 
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
     xec_cnt = 0;                                        /* clear XEC cntr */
 
     XEC:
@@ -1971,7 +1971,7 @@ while (reason == SCPE_OK) {                             /* loop until error */
         else if (reason == STOP_HALT) {                 /* halt? wait for IO */
             t_stat r;
             for (i = 0; (i < HALT_IO_LIMIT) && !ch_qidle (); i++) {
-                sim_interval = 0;
+                sim_event_execute_now();
                 if ((r = sim_process_event ()))         /* process events */
                     return r;
                 chtr_pend = chtr_eval (NULL);           /* eval chan traps */

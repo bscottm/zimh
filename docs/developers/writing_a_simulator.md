@@ -1,4 +1,4 @@
-# Writing a Simulator for ZIMH
+﻿# Writing a Simulator for ZIMH
 
 **Copyright Notice**
 
@@ -302,11 +302,11 @@ instructions, some count time in cycles that may align with cycles in
 the original hardware that may reflect different instructions and/or
 combinations of memory references.
 
-The CPU instruction loop is responsible for counting down the event
-counter `sim_interval` and calling the asynchronous event controller
-`sim_process_event()` when the counter reaches zero or below. SCP
-maintains the event queue and sets `sim_interval` to the next pending
-event; the CPU supplies the execution-time accounting that drives it.
+The CPU instruction loop is responsible for counting down the instruction
+burst (`sim_burst_consume()`) and calling the asynchronous event controller
+`sim_process_event()` when the burst has expired (`sim_burst_expired()`).
+SCP maintains the event queue and sets the burst to run until the next
+pending event; the CPU supplies the execution-time accounting that drives it.
 
 SCP will display pending events or other activities and report the
 number these event times reflect using the time-unit label in
@@ -318,7 +318,7 @@ simulator may also set `sim_vm_step_unit` when the user-facing unit for
 
 A simulator's time base needs to be specifically considered when
 writing simulated devices. The correct delay that a `DEVICE` may use
-depends on not only the `sim_interval` decrement strategy, but also the
+depends on not only the burst count decrement strategy, but also the
 nature of how long the `DEVICE` activity actually took on the hardware
 being simulated.
 
@@ -331,7 +331,7 @@ devices was many times the instruction execution rate of the processor
 A `DEVICE` author usually chooses `DEVICE` delays that are something
 between:
 
-1. The amount of `sim_interval` decrements that relates to how long
+1. The amount of burst count decrements that relates to how long
    the activities on that particular `DEVICE` actually took.
 
 2.  The absolute minimum delay that software (operating systems,
@@ -529,14 +529,14 @@ while (reason == 0) { /*…*/ }
 
 Within this loop, the usual order of events is:
 
-- If the event timer `sim_interval` has reached zero, process any
+- If the instruction burst has expired, process any
   timed events. This is done by SCP subroutine
   `sim_process_event()`. Because this routine can return a simulator
   stop condition, including one requested from the user interface,
   errors must be recognized immediately:
 
 ```c
-if (sim_interval <= 0) {
+if (sim_burst_expired()) {
     if ((reason = sim_process_event()) != SCPE_OK) {
         break;
     }
@@ -752,12 +752,31 @@ queue. The timing subroutines are:
   units from the active queue and calls the appropriate device
   subroutine to service the time-out.
 
-- `int32_t sim_interval`. This variable represents the time until the
-  first unit on the event queue that is scheduled to
-  happen. `sim_inst` counts down this value (usually by 1 for each
-  instruction executed). If there are no timed events outstanding, SCP
-  counts down a “null interval” defined by `NOQUEUE_WAIT` (currently
-  defined as 1,000,000 time units).
+- The instruction burst. This is the time until the first unit on the
+  event queue that is scheduled to happen. It is private to a set of
+  inline functions (`scp.h`), which a simulator must use instead of a
+  variable:
+
+  - `sim_burst_consume(n)` counts `n` instructions (or cycles) as
+    executed, usually 1 per instruction; `sim_burst_refund(n)` gives
+    some back.
+  - `sim_burst_expired()` is true when the burst has run out and the
+    event queue must be looked at.
+  - `sim_burst_left()` is the count, for code that needs the number. It
+    is negative when a check is late.
+  - `sim_event_execute_now()` fast-forwards to the earliest queued
+    event and runs it at the next `sim_process_event()`. Use it when the
+    CPU has nothing to do until a device event (a wait loop). Simulation
+    time moves forward to when the event was due.
+  - `sim_burst_expire()` ends the burst so the next check runs whatever
+    is already due, without moving time. Use it to get back to the
+    loop's checks (for example to notice a stop request) promptly.
+  - `sim_burst_set(n)` sets the count directly, moving time with it. It
+    exists to restore a value read with `sim_burst_left()`; avoid it.
+
+  If there are no timed events outstanding, SCP counts down a “null
+  interval” defined by `NOQUEUE_WAIT` (currently defined as 1,000,000
+  time units).
 
 ### Clock Calibration
 
@@ -910,11 +929,11 @@ it can then inform the host of this situation by calling `sim_idle`:
 
 - `bool sim_idle(uint32_t tmr, int sin_cyc)` – attempt to idle
   the VM until the next scheduled I/O event, using simulated clock
-  `tmr` as the time base, and decrement `sim_interval` by an
+  `tmr` as the time base, and decrement the burst count by an
   appropriate number of cycles. If idling is disabled, a calibrated
   timer is not available, or host timing conditions do not permit a
-  useful sleep, decrement `sim_interval` by `sin_cyc`; otherwise, leave
-  `sim_interval` unchanged.
+  useful sleep, decrement the burst count by `sin_cyc`; otherwise, leave
+  the burst count unchanged.
 
 `sim_idle` returns `true` if the VM actually idled, `false` if it did not.
 
@@ -3693,11 +3712,11 @@ breakpoint again if control returns to the same address.
 In order to properly suppress replay breakpoints it is important that
 the bookkeeping that a simulator does to record the instructions
 actually executed not be done when a breakpoint is taken. This
-bookkeeping is done by adjustments to `sim_interval` and subsequent
+bookkeeping is done by adjustments to the burst count and subsequent
 calls to `sim_process_event`. If a simulator returns from `sim_instr()`
-due to a breakpoint either the adjustment to `sim_interval` should be
+due to a breakpoint either the adjustment to the burst count should be
 done after all breakpoint checking or the return logic that handles
-breakpoints should unwind any `sim_interval` adjustment that may have
+breakpoints should unwind any burst count adjustment that may have
 happened.
 
 Most simulators will implement a CPU execution breakpoint concept such
@@ -3706,7 +3725,7 @@ breakpoint address having executed. This allows for the user to
 continue execution from the breakpoint, and the simulator will produce
 the same results as if the breakpoint had not been present. In
 order for this to be true, when a breakpoint is taken, not only must
-`sim_interval` be restored to its value prior to the breakpoint, but
+the burst count be restored to its value prior to the breakpoint, but
 all other simulator-specific state must also be retained. This state
 includes the program counter, register contents, condition codes, and
 memory that may have already changed prior to the call to

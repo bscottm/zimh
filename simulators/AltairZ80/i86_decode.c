@@ -213,7 +213,7 @@ t_stat sim_instr_8086(void) {
         cpu8086.R_IP = PCX_S & 0xffff;
     }
     while (switch_cpu_now == true) {                        /* loop until halted    */
-        if (sim_interval <= 0) {                            /* check clock queue    */
+        if (sim_burst_expired()) {                            /* check clock queue    */
             if ( (reason = sim_process_event()) )
                 break;
         }
@@ -227,7 +227,7 @@ t_stat sim_instr_8086(void) {
             reason = STOP_IBKPT;                                                        /* stop simulation          */
             break;
         }
-        sim_interval--;
+        sim_burst_consume(1);
         cpu8086.R_IP++;
         (*(i86_optab[op1]))(&cpu8086);
         if (intr & INTR_HALTED) {

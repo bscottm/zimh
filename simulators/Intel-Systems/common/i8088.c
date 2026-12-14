@@ -1429,7 +1429,7 @@ int32_t sim_instr (void) {
     /* Main instruction fetch/decode loop */
 
     while (reason == 0) {               /* loop until halted */
-        if (sim_interval <= 0) {        /* check clock queue */
+        if (sim_burst_expired()) {        /* check clock queue */
             if ((reason = sim_process_event())) break;
         }
 
@@ -1443,7 +1443,7 @@ int32_t sim_instr (void) {
             break;
         }
 
-        sim_interval--;                 /* countdown clock */
+        sim_burst_consume(1);                 /* countdown clock */
         PCX = IP;
         SGX = CS;
 

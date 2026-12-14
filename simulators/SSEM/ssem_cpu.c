@@ -134,7 +134,7 @@ sim_cancel_step ();                                     /* defang SCP step */
 /* Main instruction fetch/decode loop */
 do {
 
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
 #if defined(_WIN32)
         if ((reason = sim_poll_kbd()) == SCPE_STOP) {   /* poll on platforms without reliable signalling */
             break;
@@ -157,7 +157,7 @@ do {
     C[1] = Read (*C);
 
     Staticisor = C[1] & IMASK;                          /* get instruction */
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
 
     if ((reason = cpu_one_inst (*C, Staticisor))) {     /* one instr; error? */
         break;

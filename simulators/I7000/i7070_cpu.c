@@ -226,7 +226,7 @@ uint64_t dmask[11] = {
 #define mdigit(d)    (0xFLL << ((d) * 4))
 
 static uint64_t ReadP(uint32_t addr) {
-    sim_interval -= (CPU_MODEL == 0x0)? 2: 1;
+    sim_burst_consume(((CPU_MODEL == 0x0)? 2: 1));
     if (emode) {
         if (addr > MAXMEMSIZE) {
             switch(addr) {
@@ -252,7 +252,7 @@ static uint64_t ReadP(uint32_t addr) {
 }
 
 static void WriteP(uint32_t addr, uint64_t value) {
-    sim_interval -= (CPU_MODEL == 0x0)? 2: 1;
+    sim_burst_consume(((CPU_MODEL == 0x0)? 2: 1));
     if (emode) {
         if (addr > MAXMEMSIZE) {
             switch(addr) {
@@ -312,14 +312,14 @@ sim_instr(void)
             return SCPE_STEP;
 
         if (chwait != 0 && chan_active(chwait))
-            sim_interval = 0;
+            sim_event_execute_now();
         else
             chwait = 0;
 
         if (iowait)
-            sim_interval = 0;
+            sim_event_execute_now();
 
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK) {
                 if (reason == SCPE_STEP && iowait)
@@ -361,7 +361,7 @@ sim_instr(void)
    /* Main instruction fetch/decode loop */
        if (chwait == 0) {
             /* Split out current instruction */
-            sim_interval -= 24;         /* count down */
+            sim_burst_consume(24);         /* count down */
             /* If waiting for IO don't bump IC or create history */
             if (iowait)
                 /* Don't do a fetch if waiting on I/O to be ready */
@@ -396,7 +396,7 @@ sim_instr(void)
                 }
             /* Handle indexing */
                 if (IX > 0) {
-                    sim_interval -= (CPU_MODEL == 0x0)? 10: 1;
+                    sim_burst_consume(((CPU_MODEL == 0x0)? 10: 1));
                     MBR = M[IX];
                     utmp = dec_bin_idx(MBR);
                     if ((MBR & SMASK) == MSIGN) {       /* Change sign */
@@ -452,7 +452,7 @@ sim_instr(void)
                      MBR = (MBR & SMASK)|((rdmask[f1] & MBR) >> ((9 - f2) * 4));
 
                      AC[op2] = MBR;
-                     sim_interval -= (CPU_MODEL == 0x0)? (f2 - f1)/3: 1;
+                     sim_burst_consume(((CPU_MODEL == 0x0)? (f2 - f1)/3: 1));
                      if (hst_lnt) {  /* history enabled? */
                          hst[hst_p].after = AC[op2];
                      }
@@ -481,7 +481,7 @@ sim_instr(void)
                      if ((AC[op2] & SMASK) == ASIGN)
                         sign |= 8;
                      MBR = (rdmask[f1] & MBR) >> ((9 - f2) * 4);
-                     sim_interval -= (CPU_MODEL == 0x0)? 4*(f2 - f1)/3: 1;
+                     sim_burst_consume(((CPU_MODEL == 0x0)? 4*(f2 - f1)/3: 1));
                      if ((AC[op2] & SMASK) == MSIGN)
                         sign ^= 3;
                      AC[op2] &= DMASK;
@@ -492,8 +492,8 @@ sim_instr(void)
                           if (cy == 0) {
                               AC[op2] = NINES - AC[op2];
                               dec_add(&AC[op2], 1LL);
-                              sim_interval -= (CPU_MODEL == 0x0)?
-                                                        12*(f2 - f1)/3: 1;
+                              sim_burst_consume(((CPU_MODEL == 0x0)?
+                                                        12*(f2 - f1)/3: 1));
                               sign ^= 3;
                           }
                      } else {
@@ -531,7 +531,7 @@ sim_instr(void)
                      case MSIGN: sign ^= 1; break;
                      }
                      temp = (rdmask[f1] & MBR) >> ((9 - f2) * 4);
-                     sim_interval -= (CPU_MODEL == 0x0)? 4*(f2 - f1)/3: 1;
+                     sim_burst_consume(((CPU_MODEL == 0x0)? 4*(f2 - f1)/3: 1));
                      if (sign & 1) {
                           int cy;
                           cy = dec_add(&temp, NINES - (AC[op2] & DMASK));
@@ -539,8 +539,8 @@ sim_instr(void)
                           if (cy == 0) {
                               temp = NINES - temp;
                               dec_add(&temp, 1LL);
-                              sim_interval -= (CPU_MODEL == 0x0)?
-                                                        12*(f2 - f1)/3: 1;
+                              sim_burst_consume(((CPU_MODEL == 0x0)?
+                                                        12*(f2 - f1)/3: 1));
                               sign ^= 3;
                           }
                      } else {
@@ -696,8 +696,8 @@ sim_instr(void)
                          AC[2] <<= 4;
                          AC[2] &= DMASK;
                          if (digit != 0) {
-                            sim_interval -= (CPU_MODEL == 0x0)?
-                                                        12*digit: digit;
+                            sim_burst_consume(((CPU_MODEL == 0x0)?
+                                                        12*digit: digit));
                             /* Form product */
                             mul_step(&AC[2], MBR, digit);
                             digit = (AC[2] >> 40) & 0xff;
@@ -705,7 +705,7 @@ sim_instr(void)
                                 dec_add_noov(&AC[1], digit);
                             AC[2] &= DMASK;
                          } else
-                            sim_interval -= (CPU_MODEL == 0x0)? 2: 0;
+                            sim_burst_consume(((CPU_MODEL == 0x0)? 2: 0));
                      }
                      /* Set sign */
                      AC[1] |= ((uint64_t)sign) << 40;
@@ -1190,7 +1190,7 @@ sim_instr(void)
                          AC[2] <<= 4;
                          AC[2] &= FMASK;
                          if (digit != 0) {
-                            sim_interval -= (CPU_MODEL == 0x0)? 12*digit:digit;
+                            sim_burst_consume(((CPU_MODEL == 0x0)? 12*digit:digit));
                             /* Form product */
                             mul_step(&AC[2], MBR, digit);
                             digit = (AC[2] >> 32) & 0xff;
@@ -1198,7 +1198,7 @@ sim_instr(void)
                                 dec_add(&AC[1], digit);
                             AC[2] &= FMASK;
                          } else
-                            sim_interval -= (CPU_MODEL == 0x0)? 2: 0;
+                            sim_burst_consume(((CPU_MODEL == 0x0)? 2: 0));
                      }
                      /* Check if needs to be normalized */
                      if ((AC[1] & NMASK) == 0) {
@@ -1376,8 +1376,8 @@ sim_instr(void)
                                  dec_add(&AC[1], (AC[2] >> 32) & 0xff);
                                  AC[2] &= FMASK;
                               }
-                              sim_interval -= (CPU_MODEL == 0x0)?
-                                                        12*(f2 - f1)/3: 1;
+                              sim_burst_consume(((CPU_MODEL == 0x0)?
+                                                        12*(f2 - f1)/3: 1));
                               sign ^= 3;
                           }
                           AC[1] &= FMASK;
@@ -2121,7 +2121,7 @@ sim_instr(void)
                            break;
                       case SCPE_OK:
                            while(chan_active(0)) {
-                               sim_interval = 0;
+                               sim_event_execute_now();
                                reason = sim_process_event();
                                if (reason != SCPE_OK)
                                    break;
@@ -2168,7 +2168,7 @@ sim_instr(void)
                            break;
                       case SCPE_OK:
                           while(chan_active(0)) {
-                              sim_interval = 0;
+                              sim_event_execute_now();
                               reason = sim_process_event();
                               if (reason != SCPE_OK)
                                   break;

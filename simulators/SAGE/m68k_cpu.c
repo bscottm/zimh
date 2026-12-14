@@ -1367,8 +1367,8 @@ static t_stat m68k_stop(t_addr* pc)
         if (m68k_checkints(pc)) break;
 
         /* loop until something is happening */
-        if (sim_interval <= 0 && (rc=sim_process_event())) break;
-        sim_interval--;
+        if (sim_burst_expired() && (rc=sim_process_event())) break;
+        sim_burst_consume(1);
     }
     IFDEBUG(DBG_CPU_INT,fprintf(sim_deb,"CPU : [0x%08x] STOP: will continue at 0x%08x intpending=%x rc=%d\n",*pc,oldpc,intpending,rc));
     return rc;
@@ -1395,7 +1395,7 @@ t_stat sim_instr(void)
         saved_PC = PC;
 
         /* expired? */
-        if (sim_interval <= 0) {
+        if (sim_burst_expired()) {
             if ((rc = sim_process_event())) break;
         }
         /* process breakpoints */
@@ -1408,7 +1408,7 @@ t_stat sim_instr(void)
         ASSERT_OK(ReadInstrInc(&PC,&IR));
         IFDEBUG(DBG_CPU_PC,fprintf(sim_deb,"DEBUG(PC): PC=%x IR=%x\n",PC-2,IR));
 
-        sim_interval--;
+        sim_burst_consume(1);
 
         /* now decode instruction */
         switch (IR_1512) {
@@ -3284,7 +3284,7 @@ do_rol32:       reg = DR+IR_REGY;
         if (tracet0 || SR_T1) {
             if (m68kcpu_unit->flags & UNIT_CPU_TRACE) {
                 /* leave loop */
-                sim_interval = -1;
+                sim_burst_set(-1);
                 rc = STOP_TRACE;
                 break;
             }

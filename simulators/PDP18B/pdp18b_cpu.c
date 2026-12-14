@@ -602,7 +602,7 @@ while (reason == 0) {                                   /* loop until halted */
     int32_t IR, MA, MB, esc, t, xct_count;
     int32_t link_init, fill;
 
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((reason = sim_process_event ()))
             break;
         api_int = api_eval (&int_pend);                 /* eval API */
@@ -753,8 +753,8 @@ while (reason == 0) {                                   /* loop until halted */
         cpu_inst_hist (MA, IR);
     if (ion_defer)                                      /* count down defer */
         ion_defer = ion_defer - 1;
-    if (sim_interval)
-        sim_interval = sim_interval - 1;
+    if (sim_burst_left())
+        sim_burst_consume(1);
 
 #if defined (PDP15)                                     /* PDP15 */
 

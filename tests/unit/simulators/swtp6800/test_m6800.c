@@ -61,7 +61,7 @@ static int setup_m6800(void **state)
     reason = 0;
     m6800_unit.flags = 0;
     sim_brk_summ = 0;
-    sim_interval = 100;
+    sim_burst_set(100);
 
     return 0;
 }

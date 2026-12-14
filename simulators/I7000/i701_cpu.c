@@ -218,7 +218,7 @@ sim_instr(void)
         if (iowait == 0 && stopnext)
             return SCPE_STEP;
 
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason != SCPE_OK) {
                 if (reason == SCPE_STEP && iowait)
@@ -226,7 +226,7 @@ sim_instr(void)
                 else
                     break;      /* process */
             }
-            sim_interval--;
+            sim_burst_consume(1);
         }
 
         if (iowait == 0 && sim_brk_summ && sim_brk_test(IC, SWMASK('E'))) {
@@ -237,11 +237,11 @@ sim_instr(void)
 /* Split out current instruction */
         if (iowait) {
             /* If we are awaiting I/O complete, don't fetch. */
-            sim_interval -= 6;
+            sim_burst_consume(6);
             iowait = 0;
         } else {
             MA = IC >> 1;
-            sim_interval -= 24;         /* count down */
+            sim_burst_consume(24);         /* count down */
             SR = ReadP(MA);
             temp = SR;
             if ((IC & 1) == 0)
@@ -357,7 +357,7 @@ sim_instr(void)
                     for (shiftcnt = 1; shiftcnt < NUM_CHAN; shiftcnt++) {
                         f |= chan_active(shiftcnt);
                     }
-                    sim_interval = 0;
+                    sim_event_execute_now();
                     (void)sim_process_event();
                 } while (f);
                 if (reason != 0)
@@ -384,15 +384,15 @@ sim_instr(void)
                 goto branch;
             case 10:    /* R ADD */
                 AC = ((SR & MSIGN) << 2) | (SR & PMASK);
-                sim_interval -= 6;
+                sim_burst_consume(6);
                 break;
             case 6:     /* R SUB */
                 AC = (((SR & MSIGN) ^ MSIGN) << 2) | (SR & PMASK);
-                sim_interval -= 6;
+                sim_burst_consume(6);
                 break;
             case 15:    /* LOAD MQ */
                 MQ = SR;
-                sim_interval -= 6;
+                sim_burst_consume(6);
                 break;
             case 14:    /* STORE MQ */
                 SR = MQ;
@@ -416,7 +416,7 @@ store:
                 if (hst_lnt) {  /* history enabled? */
                     hst[hst_p].sr = SR;
                 }
-                sim_interval -= 6;
+                sim_burst_consume(6);
                 break;
 /* Logic operations */
             case 13:    /* EXTR or STORE A */
@@ -474,12 +474,12 @@ store:
                 AC &= AMMASK;
                 if (f & 2)
                     AC |= AMSIGN;
-                sim_interval -= 6;
+                sim_burst_consume(6);
                 break;
             case 16:            /* MPY */
             case 17:            /* MPY R */
                 shiftcnt = 043;
-                sim_interval -= 34 * 6;
+                sim_burst_consume(34 * 6);
                 f = 0;
                 /* Save sign */
                 if (MQ & MSIGN)
@@ -512,7 +512,7 @@ store:
                 break;
             case 18:            /* DIV */
                 shiftcnt = 043;
-                sim_interval -= 34 * 6;
+                sim_burst_consume(34 * 6);
                 /* Save sign */
                 if (SR & MSIGN) {
                     SR &= PMASK;
@@ -567,7 +567,7 @@ store:
 /* Shift */
             case 20:            /* L LEFT */
                 shiftcnt = MA & 0377;
-                sim_interval -= (shiftcnt >> 6) * 6;
+                sim_burst_consume((shiftcnt >> 6) * 6);
                 /* Save sign */
                 if (MQ & MSIGN)
                     f = 1;
@@ -593,7 +593,7 @@ store:
                 break;
             case 21:            /* L RIGHT */
                 shiftcnt = MA & 0377;
-                sim_interval -= (shiftcnt >> 6) * 6;
+                sim_burst_consume((shiftcnt >> 6) * 6);
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -617,7 +617,7 @@ store:
                 break;
             case 22:            /* A LEFT */
                 shiftcnt = MA & 0377;
-                sim_interval -= (shiftcnt >> 6) * 6;
+                sim_burst_consume((shiftcnt >> 6) * 6);
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;
@@ -637,7 +637,7 @@ store:
                 break;
             case 23:            /* A RIGHT */
                 shiftcnt = MA & 0377;
-                sim_interval -= (shiftcnt >> 6) * 6;
+                sim_burst_consume((shiftcnt >> 6) * 6);
                 /* Save sign */
                 if (AC & AMSIGN)
                     f = 1;

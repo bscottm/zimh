@@ -285,14 +285,14 @@ if (lgp21_sov) {                                        /* stop sense pending? *
 /* Main instruction fetch/decode loop */
 
 do {
-    if (sim_interval <= 0) {                            /* check clock queue */
+    if (sim_burst_expired()) {                            /* check clock queue */
         if ((r = sim_process_event ()))
             break;
         }
 
     if (delay > 0) {                                    /* delay to next instr */
         delay = delay - 1;                              /* count down delay */
-        sim_interval = sim_interval - 1;
+        sim_burst_consume(1);
         continue;                                       /* skip execution */
         }
 
@@ -304,7 +304,7 @@ do {
 
     IR = Read (oPC = PC);                               /* get instruction */
     PC = (PC + 1) & AMASK;                              /* increment PC */
-    sim_interval = sim_interval - 1;
+    sim_burst_consume(1);
 
     if ((r = cpu_one_inst (oPC, IR))) {                 /* one instr; error? */
         if (r == STOP_STALL) {                          /* stall? */
@@ -784,7 +784,7 @@ if (cptr) {
     }
 else inst = IR;
 while ((r = cpu_one_inst (PC, inst)) == STOP_STALL) {
-    sim_interval = 0;
+    sim_event_execute_now();
     if ((r = sim_process_event ()))
         return r;
     }

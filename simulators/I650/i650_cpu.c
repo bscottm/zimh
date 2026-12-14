@@ -1763,7 +1763,7 @@ sim_instr(void)
 
     while (reason == 0) {       /* loop until halted */
 
-        if (sim_interval <= 0) {        /* event queue? */
+        if (sim_burst_expired()) {        /* event queue? */
             reason = sim_process_event();
             if (reason == SCPE_STOP) {
                 reason = 0;                 // if stop cpu requested, does not do it inmediatelly
@@ -1793,7 +1793,7 @@ sim_instr(void)
         }
 
         /* Main instruction fetch/decode loop */
-        sim_interval -= 1;         /* count down */
+        sim_burst_consume(1);         /* count down */
 
         // simulate the rotating drum: incr current drum position
         DrumAddr = (DrumAddr+1) % 50;

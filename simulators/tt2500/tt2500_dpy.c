@@ -236,12 +236,12 @@ void dpy_magic (uint16_t xr, uint16_t *r2, uint16_t *r3, uint16_t r4, uint16_t r
 
   flag_on (STAR_WRAP);
   while (xr & 04000) {
-    sim_interval--;
+    sim_burst_consume(1);
     x = cpu_alu (0, ALU_ADD, x, r4);
     if (V)
       x1 = (XCOR += dx);
 
-    sim_interval--;
+    sim_burst_consume(1);
     y = cpu_alu (0, ALU_ADD, y, r5);
     if (V)
       y1 = (YCOR += dy);

@@ -1657,13 +1657,13 @@ return;
 bool cis_int_test (int32_t cycles, int32_t oldpc, t_stat *st)
 {
 while (cycles >= 0) {                                   /* until delay done */
-    if (sim_interval > cycles) {                        /* event > delay */
-        sim_interval = sim_interval - cycles;
+    if (sim_burst_left() > cycles) {                        /* event > delay */
+        sim_burst_consume(cycles);
         break;
         }
     else {                                              /* event <= delay */
-        cycles = cycles - sim_interval;                 /* decr delay */
-        sim_interval = 0;                               /* process event */
+        cycles = cycles - sim_burst_left();                 /* decr delay */
+        sim_event_execute_now();                               /* process event */
         *st = sim_process_event ();
         trap_req = calc_ints (ipl, trap_req);           /* recalc int req */
         if ((*st != SCPE_OK) ||                         /* bad status or */

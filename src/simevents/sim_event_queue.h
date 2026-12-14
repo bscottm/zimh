@@ -14,15 +14,15 @@
  *
  * Events wait in a min-heap (see sim_wallclock.h) keyed by the absolute
  * simulation time, in instructions, at which they fall due. Simulation time is
- * not stored. It is derived from sim_interval, which the CPU counts down once
+ * not stored. It is derived from the burst count, which the CPU counts down once
  * per instruction:
  *
- *     now = burst_end - sim_interval
+ *     now = burst_end - the burst count
  *
- * where `burst_end` is the simulation time at which sim_interval reaches zero:
+ * where `burst_end` is the simulation time at which the burst count reaches zero:
  * the due time of the earliest event, or a fixed idle burst ahead when the
  * queue is empty. Executing an instruction therefore advances time by exactly
- * one without touching anything else, and time is exact however sim_interval is
+ * one without touching anything else, and time is exact however the burst count is
  * moved (forced to 0 for an event check, counted down by an idle sleep, or
  * driven negative by a late check). Everything here runs on the simulator's
  * main thread.
@@ -34,7 +34,7 @@
  */
 
 /* Empty the queue and set time to zero. The caller has already cancelled the
- * queued UNITs. sim_interval is left at 0. */
+ * queued UNITs. The burst count is left at 0. */
 void sim_eventq_reset(void);
 
 /* Set the simulation time and the relative time to `now` and `rtime`. Queued
@@ -56,8 +56,11 @@ bool sim_eventq_remove(UNIT *uptr);
  * countdown is re-armed for the event that follows. */
 UNIT *sim_eventq_pop_due(void);
 
-/* Start a new idle burst (nothing is queued, or nothing is due). */
-void sim_eventq_idle_burst(void);
+/* Start a new burst from now: it ends when the earliest event falls due, or one
+ * idle burst ahead if nothing is queued. Time does not move. The check that runs
+ * the due events calls this when it is done, so an expired burst never stays
+ * expired while nothing is due. */
+void sim_eventq_rearm(void);
 
 /* Instructions until `uptr` falls due: negative when it is overdue. Returns
  * false if `uptr` is not queued. */
@@ -65,10 +68,5 @@ bool sim_eventq_remaining(const UNIT *uptr, double *remaining);
 
 /* Number of queued events. */
 size_t sim_eventq_count(void);
-
-/* Stop the countdown being negative without losing time: used when the
- * simulator stops, so that the events that were overdue are not "caught up"
- * on resumption any differently from any other overdue event. */
-void sim_eventq_clamp_interval(void);
 
 #endif

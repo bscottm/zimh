@@ -177,14 +177,14 @@ bool cpu_interrupt_pending (t_stat *status)
 {
 uint32_t device_number = 0;
 
-sim_interval = sim_interval - 1;                        /* count the cycle */
+sim_burst_consume(1);                        /* count the cycle */
 
-if (sim_interval <= 0) {                                /* if an event timeout expired */
+if (sim_burst_expired()) {                                /* if an event timeout expired */
     *status = sim_process_event ();                     /*   then process the event service */
 
     if (*status != SCPE_OK) {                           /* if the service failed */
         P = P - 1 & R_MASK;                             /*   then back up to reenter the instruction */
-        sim_interval = sim_interval + 1;                /*     and cancel the instruction loop increment */
+        sim_burst_refund(1);                /*     and cancel the instruction loop increment */
 
         return true;                                    /* abort the instruction and stop the simulator */
         }
@@ -3883,7 +3883,7 @@ switch (operation) {                                    /* dispatch the I/O or c
             cpu_read_memory (stack, address, &NIR);     /*   then read the word at S - K into the NIR */
 
             P = P - 1 & R_MASK;                         /* decrement P so the instruction after XEQ is next */
-            sim_interval = sim_interval + 1;            /*   but don't count the XEQ against a STEP count */
+            sim_burst_refund(1);            /*   but don't count the XEQ against a STEP count */
             }
 
         else                                            /* otherwise the address is below DB and not privileged */
