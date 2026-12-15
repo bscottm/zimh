@@ -5493,27 +5493,6 @@ t_stat show_queue(FILE *st, DEVICE *dnotused, UNIT *unotused, int32_t flag, cons
 
 #if defined(SIM_ASYNCH_IO)
     sim_mfile = &buf;
-    fprintf(st, "asynchronous pending event queue\n");
-
-    UNIT *posted[SHOW_QUEUE_MAX];
-    int32_t posted_times[SHOW_QUEUE_MAX];
-    size_t posted_count = sim_aio_pending_events(posted, posted_times, SHOW_QUEUE_MAX);
-
-    if (posted_count > 0) {
-        for (size_t pi = 0; pi < posted_count; pi++) {
-            uptr = posted[pi];
-            if ((dptr = find_dev_from_unit(uptr)) != NULL) {
-                fprintf(st, "  %s", sim_dname(dptr));
-                if (dptr->numunits > 1)
-                    fprintf(st, " unit %d", (int32_t)(uptr - dptr->units));
-            } else
-                fprintf(st, "  Unknown");
-            fprintf(st, " event delay %d\n", posted_times[pi]);
-        }
-    } else {
-        fprintf(st, "  Empty\n");
-    }
-
     fprintf(st, "asynch latency: %d nanoseconds\n", sim_asynch_latency);
     fprintf(st, "asynch instruction latency: %d %s\n", sim_asynch_inst_latency, sim_vm_interval_units);
     sim_mfile = NULL;
@@ -7836,7 +7815,6 @@ sim_flush_buffered_files();
 sim_cancel (&sim_flush_unit);                           /* cancel flush timer */
 sim_cancel_step ();                                     /* cancel step timer */
 sim_throt_cancel ();                                    /* cancel throttle */
-sim_aio_update_queue();
 return r | ((sim_switches & SWMASK ('Q')) ? SCPE_NOMESSAGE : 0);
 }
 
@@ -10034,7 +10012,6 @@ if (stop_cpu) {                                         /* stop CPU? */
     stop_cpu = false;
     return SCPE_STOP;
     }
-sim_aio_update_queue();
 if (!sim_burst_expired()) {
     sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Interval not yet expired: %d\n", sim_burst_left());
     return SCPE_OK;
@@ -10050,6 +10027,17 @@ sim_processing_event = true;
 /* event that is now due fires, in due order, however late the check was.  */
 /* An event queued by one of these services that is already due fires too. */
 while ((uptr = sim_equeue_pop_due ()) != NULL) {        /* next due event? */
+#if defined(SIM_ASYNCH_IO)
+    if (sim_equeue_popped_posted() && uptr->a_check_completion != NULL) {
+        /* A worker thread finished: run the completion on this thread. If
+           that queued the UNIT again, this was only the wake-up call and the
+           action waits for the time the completion chose. */
+        sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Completion check for %s\n", sim_uname (uptr));
+        uptr->a_check_completion (uptr);
+        if (sim_equeue_is_queued (uptr))
+            continue;
+        }
+#endif
     AIO_EVENT_BEGIN(uptr);
     if (uptr->usecs_remaining) {
         sim_debug (SIM_DBG_EVENT, &sim_scp_dev, "Requeueing %s after %.0f usecs\n", sim_uname (uptr), uptr->usecs_remaining);
@@ -10124,7 +10112,7 @@ if (aio_main_thread()) {
     sim_equeue_insert (uptr, event_time);
     }
 else
-    sim_aio_activate(_sim_activate, uptr, event_time);
+    sim_aio_post(uptr, event_time, SIM_POST_ACTIVATE);
 
 return SCPE_OK;
 }
@@ -10147,7 +10135,7 @@ if (aio_main_thread()) {
     retval = _sim_activate (uptr, event_time);
     }
 else
-    sim_aio_activate(sim_activate_abs, uptr, event_time);
+    sim_aio_post(uptr, event_time, SIM_POST_ABS);
 
 return retval;
 }
@@ -10177,7 +10165,7 @@ if (aio_main_thread()) {
         retval = sim_activate (uptr, urtime-rtimenow);
     }
 else
-    sim_aio_activate(sim_activate_notbefore, uptr, rtime);
+    sim_aio_post(uptr, rtime, SIM_POST_NOTBEFORE);
 
 return retval;
 }
@@ -10250,7 +10238,6 @@ if (uptr->dynflags & UNIT_TMR_UNIT) {
         return cancel_status;
     }
 AIO_CANCEL(uptr);
-sim_aio_update_queue();
 if (sim_clock_queue_head () == NULL)
     return SCPE_OK;
 if (!sim_is_active (uptr))
@@ -10288,8 +10275,7 @@ while ((uptr = sim_clock_queue_head ()) != NULL)
 bool sim_is_active(UNIT *uptr)
 {
     aio_in_main_thread(uptr);
-    sim_aio_update_queue();
-    return (uptr->event_queued || uptr->next != NULL || unit_has_aio_pending(uptr) || ((uptr->dynflags & UNIT_TMR_UNIT) && sim_timer_is_active(uptr)));
+    return (sim_equeue_is_queued(uptr) || uptr->next != NULL || unit_has_aio_pending(uptr) || ((uptr->dynflags & UNIT_TMR_UNIT) && sim_timer_is_active(uptr)));
 }
 
 /* sim_activate_time - return activation time

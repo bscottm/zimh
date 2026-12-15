@@ -849,7 +849,6 @@ while (reason == 0)  {
         break;
         }
 
-    aio_check_event();
     if (sim_burst_expired()) {                            /* intv cnt expired? */
         /* Make sure all intermediate state is visible in simh registers */
         PSW = get_PSW ();

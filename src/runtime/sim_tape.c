@@ -3415,7 +3415,6 @@ sim_debug_unit (ctx->dbit, uptr, "sim_tape_reset(unit=%d)\n", (int)(uptr-ctx->dp
 
 _sim_tape_io_flush(uptr);
 aio_in_main_thread(uptr);
-sim_aio_update_queue();
 return SCPE_OK;
 }
 
