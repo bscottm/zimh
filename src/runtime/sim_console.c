@@ -2541,6 +2541,11 @@ if (!sim_quiet) {
              sim_logfile_name (sim_deb, sim_deb_ref),
              sim_console_format_now (time_buf, sizeof (time_buf)));
     show_version (sim_deb, NULL, NULL, 0, NULL);
+#if defined (SIM_ASYNCH_IO)
+    fprintf (sim_deb, "Thread CPU affinity:");        /* which CPUs ran the threads, for timing reports */
+    sim_fprint_cpu_affinity (sim_deb);
+    fprintf (sim_deb, "\n");
+#endif
     }
 if (sim_deb_switches & SWMASK ('N'))
     sim_deb_switches &= ~SWMASK ('N');          /* Only process the -N flag initially */

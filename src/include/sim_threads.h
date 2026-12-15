@@ -32,6 +32,8 @@
 
 #if !defined(SIM_THREADS_H)
 
+#    include <stdio.h>
+
 #    include "sim_platform.h"
 
 #    if defined(HAVE_PTHREADS)
@@ -214,6 +216,58 @@ extern int sim_os_get_cpu_count(void);
 extern t_stat sim_os_get_process_affinity(sim_cpu_set_t *set);
 extern t_stat sim_os_set_thread_affinity(const sim_cpu_set_t *set);
 extern t_stat sim_os_get_cpu_partition(sim_cpu_set_t *main_set, sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
+
+/* Claim `cpu` for this process's instruction loop, across processes: the
+ * first process to ask wins and holds the claim until it exits (the OS drops
+ * it even if the process dies). Returns false if another process (or an
+ * earlier claim by this one) holds it. Fails open: if the claim cannot be
+ * made at all, the CPU is reported as available. On POSIX the claim is a
+ * locked file in $XDG_RUNTIME_DIR or the private directory /tmp/zimh-<uid>,
+ * so only one user's processes see each other's claims. The process
+ * partition makes claims only where threads can really be pinned. */
+extern bool sim_os_claim_cpu(int cpu);
+
+/* Callback for sim_cpu_partition_choose: try to claim `cpu`. */
+typedef bool (*sim_cpu_claim_fn)(int cpu, void *ctx);
+
+/* The most CPUs the I/O threads are given. They mostly wait for I/O, so a few
+ * serve them all, and the rest are left to the instruction loops of other
+ * simulators and the host. */
+#    define SIM_IO_CPUS_MAX 4
+
+/* Divide the `allowed` CPUs between the instruction loop (main), the I/O
+ * threads and, if `with_sdl`, the SDL thread. The main CPU is the first one
+ * that `claim` accepts, trying the allowed CPUs in order from the `start`th
+ * (so simulators started together spread out instead of all taking the
+ * lowest). The SDL thread gets the lowest other CPU (or shares the main one if
+ * there are only two). The I/O threads get up to SIM_IO_CPUS_MAX of the CPUs
+ * that follow the main one in that order, never the main or SDL ones, unless
+ * the main CPU is the only one. If every CPU is already claimed there is
+ * nothing to be dedicated, and all three sets are the whole allowed set.
+ * Unused sets are left empty. */
+extern void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool with_sdl,
+                                     sim_cpu_claim_fn claim, void *ctx, sim_cpu_set_t *main_set,
+                                     sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
+
+/* Can this host pin a thread to CPUs? Where it cannot (macOS only hints), the
+ * partition makes no claims and the sets are advisory. */
+extern bool sim_os_can_pin_threads(void);
+
+/* Write `set` to `buf` as a CPU list: "none", "2", "0-3,6". The result is always
+ * terminated, truncated if it does not fit. Returns its length. */
+extern size_t sim_cpu_set_format(const sim_cpu_set_t *set, char *buf, size_t size);
+
+/* Print the CPU affinity for SHOW VERSION: the host's CPUs, whether threads can
+ * be pinned, and the CPUs chosen for the main thread, the I/O threads and (if
+ * any) the SDL thread. Each line starts with a newline and eight spaces and
+ * the last has no newline, as the other SHOW VERSION lines. These are the
+ * assigned CPUs, not a readback from the OS. */
+extern void sim_fprint_cpu_affinity(FILE *st);
+
+/* The same, for the given values. sim_fprint_cpu_affinity passes it the host's. */
+extern void sim_fprint_cpu_partition(FILE *st, int cpu_count, bool can_pin, const sim_cpu_set_t *allowed,
+                                     const sim_cpu_set_t *main_set, const sim_cpu_set_t *io_set,
+                                     const sim_cpu_set_t *sdl_set);
 
 /* Upper-level CPU affinity functions */
 extern void sim_set_io_thread_affinity(void);
