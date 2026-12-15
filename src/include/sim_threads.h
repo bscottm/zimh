@@ -215,6 +215,31 @@ extern t_stat sim_os_get_process_affinity(sim_cpu_set_t *set);
 extern t_stat sim_os_set_thread_affinity(const sim_cpu_set_t *set);
 extern t_stat sim_os_get_cpu_partition(sim_cpu_set_t *main_set, sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
 
+/* Claim `cpu` for this process's instruction loop, across processes: the
+ * first process to ask wins and holds the claim until it exits (the OS drops
+ * it even if the process dies). Returns false if another process (or an
+ * earlier claim by this one) holds it. Fails open: if the claim cannot be
+ * made at all, the CPU is reported as available. On POSIX the claim is a
+ * locked file in $XDG_RUNTIME_DIR or the private directory /tmp/zimh-<uid>,
+ * so only one user's processes see each other's claims. The process
+ * partition makes claims only where threads can really be pinned. */
+extern bool sim_os_claim_cpu(int cpu);
+
+/* Callback for sim_cpu_partition_choose: try to claim `cpu`. */
+typedef bool (*sim_cpu_claim_fn)(int cpu, void *ctx);
+
+/* Divide the `allowed` CPUs between the instruction loop (main), the I/O
+ * threads and, if `with_sdl`, the SDL thread. The main CPU is the first one
+ * that `claim` accepts, trying the allowed CPUs in order from the `start`th
+ * (so simulators started together spread out instead of all taking the
+ * lowest). I/O threads get the other CPUs, never the main one unless it is
+ * the only one. If every CPU is already claimed there is nothing to be
+ * dedicated, and all three sets are the whole allowed set. Unused sets are
+ * left empty. */
+extern void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool with_sdl,
+                                     sim_cpu_claim_fn claim, void *ctx, sim_cpu_set_t *main_set,
+                                     sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
+
 /* Upper-level CPU affinity functions */
 extern void sim_set_io_thread_affinity(void);
 extern void sim_set_main_thread_affinity(void);

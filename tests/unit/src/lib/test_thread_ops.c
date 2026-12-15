@@ -190,6 +190,99 @@ static void test_set_thread_name_whitespace(void **state)
 #endif
 }
 
+/* CPU partitioning. The claim callback takes its context as the mask of CPUs
+ * that other processes have already claimed. */
+static bool claim_unless_masked(int cpu, void *ctx)
+{
+    return (*(const uint64_t *)ctx & ((uint64_t)1 << cpu)) == 0;
+}
+
+static void choose(uint64_t allowed_mask, unsigned start, bool with_sdl, uint64_t claimed, sim_cpu_set_t *main_set,
+                   sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set)
+{
+    sim_cpu_set_t allowed = {allowed_mask};
+
+    sim_cpu_partition_choose(&allowed, start, with_sdl, claim_unless_masked, &claimed, main_set, io_set, sdl_set);
+}
+
+/* The instruction loop takes the first unclaimed CPU from the starting point
+ * and the I/O threads get the rest, never the loop's CPU. */
+static void test_partition_main_cpu_is_claimed_and_excluded_from_io(void **state)
+{
+    sim_cpu_set_t main_set, io_set, sdl_set;
+
+    (void)state;
+
+    choose(0xF, 0, false, 0, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x1);
+    assert_int_equal(io_set.mask, 0xE);
+    assert_true(sim_cpu_set_empty(&sdl_set));
+
+    choose(0xF, 2, false, 0, &main_set, &io_set, &sdl_set); /* start spreads */
+    assert_int_equal(main_set.mask, 0x4);
+    assert_int_equal(io_set.mask, 0xB);
+
+    choose(0xF, 0, false, 0x3, &main_set, &io_set, &sdl_set); /* 0, 1 taken */
+    assert_int_equal(main_set.mask, 0x4);
+    assert_int_equal(io_set.mask, 0xB);
+
+    choose(0x24, 5, false, 0x20, &main_set, &io_set, &sdl_set); /* sparse, wraps */
+    assert_int_equal(main_set.mask, 0x4);
+    assert_int_equal(io_set.mask, 0x20);
+}
+
+/* With every CPU claimed nothing is dedicated; with one CPU it is shared. */
+static void test_partition_degenerate_cases(void **state)
+{
+    sim_cpu_set_t main_set, io_set, sdl_set;
+
+    (void)state;
+
+    choose(0x6, 0, true, 0x6, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x6);
+    assert_int_equal(io_set.mask, 0x6);
+    assert_int_equal(sdl_set.mask, 0x6);
+
+    choose(0x8, 0, true, 0, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x8);
+    assert_int_equal(io_set.mask, 0x8);
+    assert_int_equal(sdl_set.mask, 0x8);
+
+    choose(0, 0, true, 0, &main_set, &io_set, &sdl_set);
+    assert_true(sim_cpu_set_empty(&main_set));
+    assert_true(sim_cpu_set_empty(&io_set));
+    assert_true(sim_cpu_set_empty(&sdl_set));
+}
+
+/* The SDL thread gets its own CPU if there are three, and shares the loop's
+ * CPU if there are two. */
+static void test_partition_sdl_thread(void **state)
+{
+    sim_cpu_set_t main_set, io_set, sdl_set;
+
+    (void)state;
+
+    choose(0xF, 0, true, 0x1, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x2);
+    assert_int_equal(sdl_set.mask, 0x1);
+    assert_int_equal(io_set.mask, 0xC);
+
+    choose(0x3, 0, true, 0, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x1);
+    assert_int_equal(sdl_set.mask, 0x1);
+    assert_int_equal(io_set.mask, 0x2);
+}
+
+/* A CPU can be claimed once; a second claim (as by another process) fails. */
+static void test_claim_cpu_is_exclusive(void **state)
+{
+    (void)state;
+
+    assert_true(sim_os_claim_cpu(62));
+    assert_false(sim_os_claim_cpu(62));
+    assert_true(sim_os_claim_cpu(61));
+}
+
 /* Test group setup/teardown (if needed) */
 static int group_setup(void **state)
 {
@@ -210,6 +303,9 @@ int main(void)
         cmocka_unit_test(test_set_thread_name_normal),        cmocka_unit_test(test_set_thread_name_long),
         cmocka_unit_test(test_set_thread_name_special_chars), cmocka_unit_test(test_set_thread_name_unicode),
         cmocka_unit_test(test_set_thread_name_repeated),      cmocka_unit_test(test_set_thread_name_whitespace),
+        cmocka_unit_test(test_partition_main_cpu_is_claimed_and_excluded_from_io),
+        cmocka_unit_test(test_partition_degenerate_cases),    cmocka_unit_test(test_partition_sdl_thread),
+        cmocka_unit_test(test_claim_cpu_is_exclusive),
     };
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);

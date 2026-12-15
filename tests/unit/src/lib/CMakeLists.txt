@@ -33,9 +33,9 @@ add_unit_test(unit-tailq
     USES_AIO
 )
 
-add_unit_test(unit-thread-name
+add_unit_test(unit-thread-ops
     SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_thread_name.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_thread_ops.c
     INCLUDES
         ${PROJECT_SOURCE_DIR}/src/include
         ${PROJECT_SOURCE_DIR}/tests/unit/support

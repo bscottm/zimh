@@ -20,6 +20,15 @@
 #    endif
 #endif
 
+#if !defined(_WIN32)
+#    include <errno.h>
+#    include <fcntl.h>
+#    include <sys/file.h>
+#    include <sys/stat.h>
+#    include <sys/types.h>
+#    include <unistd.h>
+#endif
+
 #if defined(__APPLE__)
 #    include <mach/mach.h>
 #    include <mach/thread_policy.h>
@@ -212,6 +221,7 @@ t_stat sim_os_set_thread_affinity(const sim_cpu_set_t *set)
  *=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=*/
 
 #if defined(_WIN32)
+
 typedef INIT_ONCE sim_once_t;
 #    define SIM_ONCE_INIT INIT_ONCE_STATIC_INIT
 
@@ -223,18 +233,152 @@ static BOOL CALLBACK sim_once_trampoline(PINIT_ONCE once, PVOID param, PVOID *ct
     return TRUE;
 }
 
-static inline void sim_call_once(sim_once_t *once, void (*fn)(void))
-{
-    InitOnceExecuteOnce(once, sim_once_trampoline, (PVOID)fn, NULL);
-}
-
 #elif defined(HAVE_PTHREADS)
+
 typedef pthread_once_t sim_once_t;
 #    define SIM_ONCE_INIT PTHREAD_ONCE_INIT
 
+#endif
+
 static inline void sim_call_once(sim_once_t *once, void (*fn)(void))
 {
+#    if defined(_WIN32)
+    InitOnceExecuteOnce(once, sim_once_trampoline, (PVOID)fn, NULL);
+#    elif defined(HAVE_PTHREADS)
     pthread_once(once, fn);
+#    endif
+}
+
+#if !defined(_WIN32)
+/* The directory that holds this user's CPU claim files: $XDG_RUNTIME_DIR if
+ * set, else /tmp/zimh-<uid>, created private to the user. A shared /tmp is
+ * not used directly: Linux refuses to open another user's file there with
+ * O_CREAT (fs.protected_regular), and the name could be a planted symlink.
+ * Returns false if there is no usable directory. */
+static bool make_claim_directory(char *dir, size_t size)
+{
+    const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+    struct stat st;
+
+    if (runtime_dir != NULL && runtime_dir[0] == '/')
+        return snprintf(dir, size, "%s", runtime_dir) < (int)size;
+
+    if (snprintf(dir, size, "/tmp/zimh-%lu", (unsigned long)getuid()) >= (int)size)
+        return false;
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST)
+        return false;
+    return lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid();
+}
+#endif
+
+/* Claim a CPU for the instruction loop, across processes (see the header).
+ * A named mutex on Windows, an flock()ed file elsewhere; the handle or
+ * descriptor is deliberately kept open until the process exits. */
+bool sim_os_claim_cpu(int cpu)
+{
+    char name[128];
+
+#if defined(_WIN32)
+    HANDLE handle;
+
+    snprintf(name, sizeof(name), "Global\\zimh-cpu-claim-%d", cpu);
+    if ((handle = CreateMutexA(NULL, FALSE, name)) == NULL)
+        return GetLastError() != ERROR_ACCESS_DENIED; /* someone else's */
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(handle);
+        return false;
+    }
+    return true;
+#else
+    char dir[96];
+    int fd;
+
+    if (!make_claim_directory(dir, sizeof(dir)))
+        return true;
+    snprintf(name, sizeof(name), "%s/zimh-cpu-claim-%d", dir, cpu);
+    fd = open(name, O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return true;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const bool held = (errno == EWOULDBLOCK);
+
+        close(fd);
+        return !held;
+    }
+    return true;
+#endif
+}
+
+void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool with_sdl, sim_cpu_claim_fn claim,
+                              void *ctx, sim_cpu_set_t *main_set, sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set)
+{
+    int cpus[SIM_MAX_CPUS];
+    int main_cpu = -1;
+    int n = 0;
+
+    sim_cpu_set_zero(sdl_set);
+    sim_cpu_set_zero(main_set);
+    sim_cpu_set_zero(io_set);
+
+    for (int cpu = 0; cpu < SIM_MAX_CPUS; cpu++)
+        if (allowed->mask & ((uint64_t)1 << cpu))
+            cpus[n++] = cpu;
+    if (n == 0)
+        return;
+
+    for (int i = 0; i < n && main_cpu < 0; i++) {
+        const int cpu = cpus[(start + (unsigned)i) % (unsigned)n];
+
+        if (claim == NULL || claim(cpu, ctx))
+            main_cpu = cpu;
+    }
+
+    if (main_cpu < 0) {
+        /* Every CPU already hosts another instruction loop: dedicate
+         * nothing and let the scheduler place us. */
+        *main_set = *allowed;
+        *io_set = *allowed;
+        if (with_sdl)
+            *sdl_set = *allowed;
+        return;
+    }
+
+    sim_cpu_set_add(main_set, main_cpu);
+    if (n == 1) {
+        sim_cpu_set_add(io_set, main_cpu);
+        if (with_sdl)
+            sim_cpu_set_add(sdl_set, main_cpu);
+        return;
+    }
+
+    *io_set = *allowed;
+    io_set->mask &= ~main_set->mask;
+    if (with_sdl) {
+        if (n == 2) {
+            /* Not enough CPUs to isolate all three. SDL shares with the
+             * instruction loop rather than with I/O: it is idle waiting
+             * on the event queue almost all the time, but the loop must
+             * never be starved, so SDL is the one that doubles up. */
+            sim_cpu_set_add(sdl_set, main_cpu);
+        } else {
+            /* The lowest CPU that is not the main one */
+            const uint64_t others = io_set->mask;
+            const uint64_t lowest = others & (~others + 1);
+
+            sdl_set->mask = lowest;
+            io_set->mask &= ~lowest;
+        }
+    }
+}
+
+#if defined(_WIN32) || defined(__linux__) || defined(__FreeBSD__)
+#    define SIM_CAN_PIN_THREADS 1
+
+/* The claim function for sim_cpu_partition_choose: claim for real. */
+static bool claim_cpu_callback(int cpu, void *ctx)
+{
+    (void)ctx;
+    return sim_os_claim_cpu(cpu);
 }
 #endif
 
@@ -242,8 +386,11 @@ static inline void sim_call_once(sim_once_t *once, void (*fn)(void))
 static void sim_os_compute_cpu_partition(sim_cpu_set_t *main_set, sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set)
 {
     sim_cpu_set_t allowed;
-    int cpu, n = 0;
-    int cpus[SIM_MAX_CPUS];
+#if defined(_WIN32)
+    const unsigned start = (unsigned)GetCurrentProcessId();
+#else
+    const unsigned start = (unsigned)getpid();
+#endif
 
     sim_cpu_set_zero(sdl_set);
     sim_cpu_set_zero(main_set);
@@ -252,41 +399,22 @@ static void sim_os_compute_cpu_partition(sim_cpu_set_t *main_set, sim_cpu_set_t 
     if (sim_os_get_process_affinity(&allowed) != SCPE_OK)
         return;
 
-    for (cpu = 0; cpu < SIM_MAX_CPUS; cpu++)
-        if (allowed.mask & ((uint64_t)1 << cpu))
-            cpus[n++] = cpu;
-
-    if (n == 0)
-        return;
-
+    /* Without SDL there is no SDL thread: sdl_set stays empty and callers
+     * must check sim_cpu_set_empty() before using it. Where threads cannot
+     * be pinned (sim_os_set_thread_affinity is a no-op or only a hint) a
+     * claim would reserve nothing, so none is made. */
 #if defined(HAVE_LIBSDL)
-    if (n >= 3) {
-        sim_cpu_set_add(sdl_set, cpus[0]);
-        sim_cpu_set_add(main_set, cpus[1]);
-        for (cpu = 2; cpu < n; cpu++)
-            sim_cpu_set_add(io_set, cpus[cpu]);
-    } else if (n == 2) {
-        /* Not enough CPUs to isolate all three. SDL shares with the
-         * instruction loop rather than with I/O -- it's idle waiting
-         * on the event queue almost all the time, closer in behavior
-         * to reader/writer than to the interpreter, but the loop is
-         * the one thing that must never be starved, so it wins the
-         * dedicated slot and SDL is the one that doubles up. */
-        sim_cpu_set_add(sdl_set, cpus[0]);
-        sim_cpu_set_add(main_set, cpus[0]);
-        sim_cpu_set_add(io_set, cpus[1]);
-    } else {
-        sim_cpu_set_add(sdl_set, cpus[0]);
-        sim_cpu_set_add(main_set, cpus[0]);
-        sim_cpu_set_add(io_set, cpus[0]);
-    }
+    const bool with_sdl = true;
 #else
-    /* Headless build -- no SDL thread exists at all. sdl_set stays
-     * empty; callers must check sim_cpu_set_empty() before using it. */
-    sim_cpu_set_add(main_set, cpus[0]);
-    for (cpu = 1; cpu < n; cpu++)
-        sim_cpu_set_add(io_set, cpus[cpu]);
+    const bool with_sdl = false;
 #endif
+#if defined(SIM_CAN_PIN_THREADS)
+    sim_cpu_claim_fn claim = claim_cpu_callback;
+#else
+    sim_cpu_claim_fn claim = NULL;
+#endif
+
+    sim_cpu_partition_choose(&allowed, start, with_sdl, claim, NULL, main_set, io_set, sdl_set);
 }
 
 /* CPU affinity sets: g_main_cpu_set for the main thread's CPU affinity, g_io_cpu_set for the
