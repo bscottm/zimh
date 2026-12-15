@@ -1,30 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The ZIMH Project
 // SPDX-License-Identifier: MIT
 
-#include <stdarg.h>
-#include <stddef.h>
-#include <setjmp.h>
-#include <cmocka.h>
+#include "test_cmocka.h"
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <stdint.h>
 
 #include "sim_platform.h"
 #include "sim_tailq.h"
 #include "sim_threads.h"
-
-#if defined(HAVE_CMOCKA_VERSION_H)
-#    include <cmocka_version.h>
-#endif
-
-#if defined(CMOCKA_VERSION_MAJOR) && CMOCKA_VERSION_MAJOR >= 2
-#    define sim_assert_int_in_range(val, min, max) assert_int_in_range((val), (min), (max))
-#    define sim_assert_uint_in_range(val, min, max) assert_uint_in_range((val), (min), (max))
-#else
-#    define sim_assert_int_in_range(val, min, max) assert_in_range((val), (min), (max))
-#    define sim_assert_uint_in_range(val, min, max) assert_in_range((val), (min), (max))
-#endif
 
 const uintmax_t MAX_ITERATIONS = 10000000;
 
@@ -329,7 +314,7 @@ THREAD_FUNC_DEFN(consumer_thread)
             if (count % 1000 == 0) {
                 char msg[128];
                 snprintf(msg, sizeof(msg), "consumer: processed %d items\n", count);
-                print_message(msg);
+                print_message("%s", msg);
                 fflush(stdout);
             }
         } else {
@@ -338,7 +323,7 @@ THREAD_FUNC_DEFN(consumer_thread)
                 char msg[128];
                 snprintf(msg, sizeof(msg), "consumer spin %d, count=%d/%d, done=%ld\n",
                          spin_count, count, args->expected_count, sim_atomic_get(args->producer_done));
-                print_message(msg);
+                print_message("%s", msg);
                 fflush(stdout);
             }
             /* Detect infinite spin - consumer should not spin more than a reasonable amount */
@@ -347,7 +332,7 @@ THREAD_FUNC_DEFN(consumer_thread)
                 snprintf(msg, sizeof(msg),
                          "ERROR: Consumer spinning forever after processing %d/%d items, producer is done\n",
                          count, args->expected_count);
-                print_message(msg);
+                print_message("%s", msg);
                 fflush(stdout);
                 abort();
             }

@@ -676,7 +676,6 @@ for ( ;; ) {
         }
     fault_PC = PC;
     recqptr = 0;                                        /* clr recovery q */
-    aio_check_event();                                  /* queue async events */
     if (sim_burst_expired()) {                            /* chk clock queue */
         temp = sim_process_event ();
         if (temp)

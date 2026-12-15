@@ -2512,7 +2512,6 @@ t_stat sim_instr(void)
             cpu_exception_stack_depth--;
         }
 
-        aio_check_event();
 
         {
             bool burst_was_expired = sim_burst_expired(); /* tested before this instruction is counted */

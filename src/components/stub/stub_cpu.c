@@ -72,7 +72,6 @@ t_stat sim_instr (void)
     return reason;
 
   for (;;) {
-    aio_check_event();
     if (sim_burst_expired()) {
       if ((reason = sim_process_event()) != SCPE_OK)
         return reason;

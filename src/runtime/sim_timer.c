@@ -290,14 +290,11 @@ uint32_t sim_idle_ms_sleep(uint_t msec)
     sim_atomic_put(&sim_idle_wait, (sim_atomic_type_t) true);
     if (sim_cond_timedwait(&sim_asynch_wake, &sim_asynch_lock, &end_time))
         timedout = true;
-    else
-        sim_asynch_check = 0; /* force check of asynch queue now */
     sim_atomic_put(&sim_idle_wait, (sim_atomic_type_t) false);
     sim_mutex_unlock(&sim_asynch_lock);
     (void)sim_clock_gettime(CLOCK_REALTIME, &done_time);
-    if (!timedout) {
-        sim_aio_update_queue();
-    }
+    if (!timedout)
+        sim_burst_expire(); /* an event was posted: look at the queue now */
     sim_timespec_diff(&delta_time, &done_time, &start_time);
     delta_ms = (uint32_t)((delta_time.tv_sec * 1000) + ((delta_time.tv_nsec + 500000) / 1000000));
     return delta_ms;
@@ -2790,7 +2787,6 @@ t_stat sim_clock_coschedule_tmr_abs(UNIT *uptr, int32_t tmr, int32_t ticks)
 /* Cancel a unit on the coschedule queue */
 static bool _sim_coschedule_cancel(UNIT *uptr)
 {
-    sim_aio_update_queue();
     if (uptr->next) { /* On a queue? */
         int tmr;
         UNIT *nptr;
@@ -2875,13 +2871,6 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
             return ((int32_t)d_result) + 1;
         }
     }
-    {
-        int32_t posted_time;
-
-        if (sim_aio_posted_time(uptr, &posted_time))
-            return posted_time + 1;
-    }
-
     if (uptr->cancel == &_sim_coschedule_cancel) {
         for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
             int32_t accum = 0;
@@ -2940,18 +2929,6 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
             return result;
         }
     }
-    {
-        int32_t posted_time;
-
-        if (sim_aio_posted_time(uptr, &posted_time)) {
-            result = uptr->usecs_remaining + (1000000.0 * (posted_time / sim_timer_inst_per_sec())) + 1;
-            sim_debug(DBG_QUE, &sim_timer_dev,
-                      "sim_timer_activate_time_usecs(%s) asynch - %.0f usecs, inst_per_sec=%.0f\n", sim_uname(uptr),
-                      result, sim_timer_inst_per_sec());
-            return result;
-        }
-    }
-
     if (uptr->cancel == &_sim_coschedule_cancel) {
         for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
             int32_t accum = 0;

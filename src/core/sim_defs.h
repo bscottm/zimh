@@ -387,7 +387,16 @@ typedef struct sim_unit_event {
     double due_gtime;            /* due time (in instructions) */
     double usec_delay;           /* time delay for timer event */
     double usecs_remaining;      /* time balance for long delays */
+    bool posted;                 /* queued by another thread: run the UNIT's
+                                    a_check_completion before its action */
 } SIM_UNIT_EVENT;
+
+/* How another thread posts a UNIT (see sim_aio_post). */
+typedef enum {
+    SIM_POST_ACTIVATE,  /* sim_activate: ignored if already queued */
+    SIM_POST_ABS,       /* sim_activate_abs: replaces any queued event */
+    SIM_POST_NOTBEFORE  /* sim_activate_notbefore: delay is an rtime */
+} SIM_POST_KIND;
 
 /* Unit data structure
 

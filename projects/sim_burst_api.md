@@ -2,7 +2,10 @@
 
 Status: the API and the conversion of the whole tree are **done** (see
 "Implemented" below). The async cap and single-phase posting (the
-"Async cap" section, staging steps 3-4) are the follow-on and not started.
+"Async cap" section, staging step 3) are **done too**; see
+"Asynchronous posts" in
+`projects/clock_queue_heap.md`. The cap applies once a worker has posted
+(not from the start), to keep simulators that never post at full speed.
 
 ## Implemented
 

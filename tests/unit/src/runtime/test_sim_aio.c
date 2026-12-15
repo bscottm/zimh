@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /*
- * Unit tests for the asynchronous event queue (src/runtime/sim_aio.c).
+ * Unit tests for posting events from other threads (src/runtime/sim_aio.c and
+ * the shared event queue in src/simevents/event_queue.c).
  *
- * Other threads (network readers, disk threads) post UNIT activations with
- * sim_aio_activate(); the simulator's main thread carries them out with
- * sim_aio_update_queue(). Posts wait, oldest first, in a small queue of by-value
- * records guarded by a mutex; a UNIT has at most one post waiting, and a UNIT
- * stays visibly pending until its post is carried out.
+ * A worker thread (network reader, disk thread) activates a UNIT by posting
+ * it with sim_aio_post(): the UNIT goes straight into the event queue, marked
+ * as posted. The simulator notices it when its burst ends (every burst is
+ * capped while asynchronous I/O is enabled), and when it falls due the UNIT's
+ * completion check runs before its action. The tests call sim_aio_post from
+ * the main thread as well as from a real second thread; the queue does not
+ * care which.
  */
 
 #include <stdbool.h>
@@ -27,283 +30,215 @@
 #if defined(SIM_ASYNCH_IO)
 
 #    define NUM_UNITS 4
-#    define MANY_UNITS 40
-#    define STRESS_POSTS 200000
+#    define STRESS_POSTS 100000
+#    define LATENCY 20
 
 static UNIT units[NUM_UNITS];
-static UNIT many_units[MANY_UNITS];
-static int callback_count;
-static int callback_interval;
-static int callback_order[MANY_UNITS];
+static int action_count;
 static int completion_count;
-static int nested_calls;
+static int order[NUM_UNITS];
+static int order_count;
+static bool completion_requeues;
 
-/* Activation callback: counts the call and records the unit and delay. */
-static t_stat counting_activate(UNIT *uptr, int32_t interval)
+/* Service routine: counts the call and records which UNIT ran. */
+static t_stat counting_action(UNIT *uptr)
 {
-    if (callback_count < MANY_UNITS)
-        callback_order[callback_count] = (int)(uptr - many_units);
-    ++callback_count;
-    callback_interval = interval;
+    if (order_count < NUM_UNITS)
+        order[order_count] = (int)(uptr - units);
+    ++order_count;
+    ++action_count;
     return SCPE_OK;
 }
 
-/* Callback that immediately posts the same UNIT again, as another thread
- * could the moment the drain takes it. */
-static t_stat reposting_activate(UNIT *uptr, int32_t interval)
-{
-    (void)interval;
-
-    ++callback_count;
-    if (callback_count < 3)
-        sim_aio_activate(reposting_activate, uptr, 1);
-    return SCPE_OK;
-}
-
-/* Callback that drains the queue again from inside the drain, as sim_cancel
- * does when an activation cancels a UNIT. */
-static t_stat nesting_activate(UNIT *uptr, int32_t interval)
-{
-    (void)uptr;
-    (void)interval;
-
-    ++callback_count;
-    if (nested_calls++ == 0)
-        (void)sim_aio_update_queue();
-    return SCPE_OK;
-}
-
+/* Completion check, as the disk and tape layers have. It may reschedule the
+ * UNIT, as a device's I/O completion callback does. */
 static void completion_check(UNIT *uptr)
 {
-    (void)uptr;
     ++completion_count;
+    if (completion_requeues)
+        (void)sim_activate_abs(uptr, 500);
 }
 
-/* Reset the test UNITs and the counters, and drain anything left over. */
+/* Reset the queue, the test UNITs and the counters. */
 static int setup_aio_fixture(void **state)
 {
     (void)state;
 
-    (void)sim_aio_update_queue();
     sim_cancel_all_events();
-    sim_equeue_reset();
+    sim_eventq_reset();
     memset(units, 0, sizeof(units));
-    memset(many_units, 0, sizeof(many_units));
-    callback_count = 0;
-    callback_interval = -1;
-    memset(callback_order, 0, sizeof(callback_order));
+    for (size_t i = 0; i < NUM_UNITS; i++)
+        units[i].action = counting_action;
+    action_count = 0;
     completion_count = 0;
-    nested_calls = 0;
-    sim_asynch_inst_latency = 20;
+    order_count = 0;
+    completion_requeues = false;
+    sim_asynch_enabled = true;
+    sim_asynch_inst_latency = LATENCY;
+    sim_eventq_rearm();
     return 0;
 }
 
-/* Draining an empty queue does nothing. */
-static void test_drain_empty_queue(void **state)
+/* Fast-forward to the earliest event and run the events that are due. */
+static t_stat run_due_events(void)
 {
-    (void)state;
-
-    assert_int_equal(sim_aio_update_queue(), 0);
-    assert_int_equal(callback_count, 0);
+    sim_event_execute_now();
+    return sim_process_event();
 }
 
-/* A posted UNIT is activated once, and may be posted again afterwards. */
-static void test_posted_unit_is_activated_once(void **state)
+/* A posted UNIT is an ordinary queued event: active, listed, with its delay
+ * shortened by half the latency, and run once when due. */
+static void test_posted_unit_is_queued_and_runs_once(void **state)
 {
-    int32_t posted_delay = 0;
+    UNIT *listed[NUM_UNITS];
 
     (void)state;
 
-    assert_false(sim_aio_posted_time(&many_units[0], NULL));
-    sim_aio_activate(counting_activate, &many_units[0], 100);
-    assert_true(sim_aio_posted_time(&many_units[0], &posted_delay));
-    assert_int_equal(posted_delay, 100);
-    assert_true(unit_has_aio_pending(&many_units[0]));
+    sim_aio_post(&units[0], 100, SIM_POST_ACTIVATE);
+    assert_true(sim_is_active(&units[0]));
+    assert_int_equal((int)sim_clock_queue_units(listed, NUM_UNITS), 1);
+    assert_ptr_equal(listed[0], &units[0]);
+    assert_int_equal(sim_activate_time(&units[0]), 100 - (LATENCY + 1) / 2 + 1);
 
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_count, 1);
-    assert_false(sim_aio_posted_time(&many_units[0], NULL));
-    assert_false(unit_has_aio_pending(&many_units[0]));
-
-    assert_int_equal(sim_aio_update_queue(), 0);
-    assert_int_equal(callback_count, 1);
+    assert_int_equal(run_due_events(), SCPE_OK);
+    assert_int_equal(action_count, 1);
+    assert_false(sim_is_active(&units[0]));
+    assert_int_equal(run_due_events(), SCPE_OK);
+    assert_int_equal(action_count, 1);
 }
 
-/* Posts are carried out in the order they were made. */
-static void test_posts_are_carried_out_in_order(void **state)
+/* Short delays bottom out at zero, and equal delays run in post order. */
+static void test_short_delays_run_in_post_order(void **state)
 {
     (void)state;
 
-    sim_aio_activate(counting_activate, &many_units[2], 1);
-    sim_aio_activate(counting_activate, &many_units[0], 1);
-    sim_aio_activate(counting_activate, &many_units[3], 1);
-    sim_aio_activate(counting_activate, &many_units[1], 1);
+    sim_aio_post(&units[2], 5, SIM_POST_ACTIVATE);
+    sim_aio_post(&units[0], 5, SIM_POST_ACTIVATE);
+    sim_aio_post(&units[3], 5, SIM_POST_ACTIVATE);
 
-    assert_int_equal(sim_aio_update_queue(), 4);
-    assert_int_equal(callback_count, 4);
-    assert_int_equal(callback_order[0], 2);
-    assert_int_equal(callback_order[1], 0);
-    assert_int_equal(callback_order[2], 3);
-    assert_int_equal(callback_order[3], 1);
+    assert_int_equal(sim_activate_time(&units[2]), 1);
+    assert_int_equal(run_due_events(), SCPE_OK);
+    assert_int_equal(action_count, 3);
+    assert_int_equal(order[0], 2);
+    assert_int_equal(order[1], 0);
+    assert_int_equal(order[2], 3);
 }
 
-/* More posts than the queue's first allocation. */
-static void test_queue_grows_for_many_posts(void **state)
+/* Not-before posts are exact: the target time is not shortened. */
+static void test_notbefore_post_is_not_shortened(void **state)
 {
+    uint32_t rtime = sim_grtime() + 50;
+
     (void)state;
 
-    for (size_t i = 0; i < MANY_UNITS; i++)
-        sim_aio_activate(counting_activate, &many_units[i], 1);
-
-    assert_int_equal(sim_aio_update_queue(), MANY_UNITS);
-    assert_int_equal(callback_count, MANY_UNITS);
-    for (int i = 0; i < MANY_UNITS; i++)
-        assert_int_equal(callback_order[i], i);
+    sim_aio_post(&units[0], (int32_t)rtime, SIM_POST_NOTBEFORE);
+    assert_true(sim_is_active(&units[0]));
+    assert_int_equal(sim_activate_time(&units[0]), 51);
+    assert_int_equal(sim_cancel(&units[0]), SCPE_OK);
 }
 
-/* Delays are shortened by half the interrupt latency, never below zero. */
-static void test_delay_is_adjusted_for_latency(void **state)
+/* A plain post is ignored when the UNIT is already queued; an absolute post
+ * replaces the queued event. */
+static void test_second_post_activate_ignored_abs_replaces(void **state)
 {
+    const int first = 100 - (LATENCY + 1) / 2 + 1;
+
     (void)state;
 
-    sim_aio_activate(counting_activate, &many_units[0], 100);
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_interval, 100 - (20 + 1) / 2);
+    sim_aio_post(&units[0], 100, SIM_POST_ACTIVATE);
+    sim_aio_post(&units[0], 7, SIM_POST_ACTIVATE);
+    assert_int_equal(sim_activate_time(&units[0]), first);
 
-    sim_aio_activate(counting_activate, &many_units[1], 5);
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_interval, 0);
+    sim_aio_post(&units[0], 100, SIM_POST_ABS);
+    sim_aio_post(&units[0], 7, SIM_POST_ABS);
+    assert_int_equal(sim_activate_time(&units[0]), 1);
+    assert_int_equal((int)sim_eventq_count(), 1);
 }
 
-/* An activation not before a time is not shortened: the time is exact. */
-static void test_notbefore_delay_is_not_adjusted(void **state)
-{
-    int32_t rtime = (int32_t)(sim_grtime() + 50);
-
-    (void)state;
-
-    sim_aio_activate(sim_activate_notbefore, &many_units[0], rtime);
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_true(sim_is_active(&many_units[0]));
-    assert_int_equal(sim_activate_time(&many_units[0]), 51);
-    assert_int_equal(sim_cancel(&many_units[0]), SCPE_OK);
-}
-
-/* Posting a UNIT that already has a post waiting keeps the first delay and
- * turns the activation absolute (the UNIT is re-queued, not left alone). */
-static void test_second_post_makes_activation_absolute(void **state)
-{
-    int32_t posted_delay = 0;
-
-    (void)state;
-
-    sim_aio_activate(counting_activate, &many_units[0], 100);
-    sim_aio_activate(counting_activate, &many_units[0], 7);
-
-    assert_true(sim_aio_posted_time(&many_units[0], &posted_delay));
-    assert_int_equal(posted_delay, 100);
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_count, 0); /* sim_activate_abs ran instead */
-    assert_true(sim_is_active(&many_units[0]));
-    assert_int_equal(sim_cancel(&many_units[0]), SCPE_OK);
-}
-
-/* The completion check runs after the activation. */
-static void test_completion_check_runs_after_activation(void **state)
+/* The completion check runs on the simulator's thread before the action of a
+ * posted event, and not for events queued in the ordinary way. */
+static void test_completion_check_runs_before_posted_action(void **state)
 {
     (void)state;
 
-    many_units[0].a_check_completion = completion_check;
-    sim_aio_activate(counting_activate, &many_units[0], 1);
-    sim_aio_activate(counting_activate, &many_units[1], 1); /* has no check */
-    assert_int_equal(sim_aio_update_queue(), 2);
-    assert_int_equal(callback_count, 2);
+    units[0].a_check_completion = completion_check;
+    units[1].a_check_completion = completion_check;
+    sim_aio_post(&units[0], 1, SIM_POST_ACTIVATE);
+    assert_int_equal(sim_activate(&units[1], 1), SCPE_OK);
+
+    assert_int_equal(run_due_events(), SCPE_OK); /* the posted one: due now */
+    assert_int_equal(run_due_events(), SCPE_OK); /* the other: due 1 later */
     assert_int_equal(completion_count, 1);
+    assert_int_equal(action_count, 2);
 }
 
-/* A UNIT posted again from inside its own activation is delivered by the next
- * drain, not the one that is running. */
-static void test_unit_reposted_during_callback_is_not_lost(void **state)
+/* If the completion check queues the UNIT again, the posted event was only
+ * the wake-up and the action waits for the time the check chose. */
+static void test_completion_that_requeues_skips_the_action(void **state)
 {
     (void)state;
 
-    sim_aio_activate(reposting_activate, &units[1], 1);
+    units[0].a_check_completion = completion_check;
+    completion_requeues = true;
+    sim_aio_post(&units[0], 1, SIM_POST_ACTIVATE);
 
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_count, 1);
-    assert_true(sim_aio_posted_time(&units[1], NULL));
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_count, 2);
-    assert_int_equal(sim_aio_update_queue(), 1);
-    assert_int_equal(callback_count, 3);
-    assert_int_equal(sim_aio_update_queue(), 0);
-    assert_false(sim_aio_posted_time(&units[1], NULL));
+    assert_int_equal(run_due_events(), SCPE_OK);
+    assert_int_equal(completion_count, 1);
+    assert_int_equal(action_count, 0);
+    assert_true(sim_is_active(&units[0]));
+    assert_int_equal(sim_activate_time(&units[0]), 501);
+
+    completion_requeues = false;
+    assert_int_equal(run_due_events(), SCPE_OK);
+    assert_int_equal(action_count, 1);
+    assert_int_equal(completion_count, 1); /* not posted the second time */
 }
 
-/* A drain started from inside an activation carries out the posts that remain,
- * and the outer drain neither repeats nor loses any. */
-static void test_nested_drain_delivers_each_post_once(void **state)
+/* While asynchronous I/O is enabled no burst outlasts the latency, so a post
+ * is noticed in time; with it disabled, the idle burst is long again. */
+static void test_bursts_are_capped_while_async_is_enabled(void **state)
 {
     (void)state;
 
-    sim_aio_activate(nesting_activate, &units[0], 1);
-    sim_aio_activate(nesting_activate, &units[1], 1);
-    sim_aio_activate(nesting_activate, &units[2], 1);
+    /* Until something has been posted there is nothing to be late for. */
+    sim_eventq_rearm();
+    assert_true(sim_burst_left() > LATENCY);
 
-    assert_int_equal(sim_aio_update_queue(), 1); /* the nested call took 2 */
-    assert_int_equal(callback_count, 3);
-    assert_int_equal(sim_aio_update_queue(), 0);
-    for (size_t i = 0; i < 3; i++)
-        assert_false(sim_aio_posted_time(&units[i], NULL));
+    sim_aio_post(&units[1], 5000, SIM_POST_ACTIVATE);
+    assert_int_equal(sim_cancel(&units[1]), SCPE_OK);
+    sim_eventq_rearm();
+    assert_true(sim_burst_left() <= LATENCY);
+
+    assert_int_equal(sim_activate(&units[0], 1000), SCPE_OK);
+    assert_true(sim_burst_left() <= LATENCY);
+    assert_int_equal(sim_cancel(&units[0]), SCPE_OK);
+
+    sim_asynch_enabled = false;
+    sim_eventq_rearm();
+    assert_true(sim_burst_left() > LATENCY);
+    assert_int_equal(sim_activate(&units[0], 1000), SCPE_OK);
+    assert_int_equal(sim_burst_left(), 1000);
 }
 
-/* A UNIT is still pending while it waits behind others in a drain. */
-static t_stat checking_pending_activate(UNIT *uptr, int32_t interval)
+/* Time keeps running through capped bursts: an event is neither early nor
+ * late for being counted down in pieces. */
+static void test_capped_bursts_keep_time_exact(void **state)
 {
-    (void)interval;
+    double start = sim_gtime();
 
-    ++callback_count;
-    if (uptr == &units[0]) {
-        assert_false(sim_aio_posted_time(&units[0], NULL)); /* mine is taken */
-        assert_true(sim_aio_posted_time(&units[1], NULL));  /* theirs is not */
+    (void)state;
+
+    sim_aio_post(&units[1], 5000, SIM_POST_ACTIVATE); /* turns the cap on */
+    assert_int_equal(sim_cancel(&units[1]), SCPE_OK);
+    assert_int_equal(sim_activate(&units[0], 100), SCPE_OK);
+    for (;;) {
+        assert_int_equal(sim_process_event(), SCPE_OK);
+        if (action_count != 0)
+            break;
+        assert_true(sim_burst_left() <= LATENCY);
+        sim_burst_consume(sim_burst_left() > 0 ? sim_burst_left() : 1);
     }
-    return SCPE_OK;
-}
-
-static void test_unit_waiting_in_a_drain_is_still_pending(void **state)
-{
-    (void)state;
-
-    sim_aio_activate(checking_pending_activate, &units[0], 1);
-    sim_aio_activate(checking_pending_activate, &units[1], 1);
-    assert_int_equal(sim_aio_update_queue(), 2);
-    assert_int_equal(callback_count, 2);
-}
-
-/* The waiting posts can be listed, oldest first, up to a limit. */
-static void test_pending_events_are_listed(void **state)
-{
-    UNIT *listed[4];
-    int32_t times[4];
-
-    (void)state;
-
-    assert_int_equal((int)sim_aio_pending_events(listed, times, 4), 0);
-
-    sim_aio_activate(counting_activate, &units[2], 30);
-    sim_aio_activate(counting_activate, &units[0], 10);
-    sim_aio_activate(counting_activate, &units[1], 20);
-
-    assert_int_equal((int)sim_aio_pending_events(listed, times, 4), 3);
-    assert_ptr_equal(listed[0], &units[2]);
-    assert_int_equal(times[0], 30);
-    assert_ptr_equal(listed[1], &units[0]);
-    assert_int_equal(times[1], 10);
-    assert_ptr_equal(listed[2], &units[1]);
-    assert_int_equal(times[2], 20);
-    assert_int_equal((int)sim_aio_pending_events(listed, times, 2), 2);
-    assert_false(sim_aio_posted_time(&units[3], NULL)); /* others waiting */
-    assert_int_equal(sim_aio_update_queue(), 3);
+    assert_true(sim_gtime() - start == 100.0);
 }
 
 /* A UNIT can report its own pending state through a_is_active too. */
@@ -325,35 +260,35 @@ static void test_a_is_active_hook_counts_as_pending(void **state)
 /* Context shared with the posting thread. */
 struct poster {
     volatile int done;
-    int posted;
+    volatile int posted;
 };
 
 /* Post STRESS_POSTS activations across the UNITs, waiting for each UNIT's last
- * post to be carried out by the main thread before posting it again. */
+ * post to run before posting it again. */
 static THREAD_FUNC_DEFN(poster_thread)
 {
     struct poster *poster = arg;
 
     for (int i = 0; i < STRESS_POSTS; i++) {
-        UNIT *uptr = &many_units[i % NUM_UNITS];
+        UNIT *uptr = &units[i % NUM_UNITS];
 
-        while (sim_aio_posted_time(uptr, NULL))
+        while (sim_eventq_is_queued(uptr))
             sim_thread_yield();
-        sim_aio_activate(counting_activate, uptr, 1);
+        sim_aio_post(uptr, 1, SIM_POST_ACTIVATE);
         ++poster->posted;
     }
     poster->done = 1;
     return THREAD_FUNC_RETURN(0);
 }
 
-/* Smoke test for the hand-off: one thread posts while the main thread drains.
- * Every post must be delivered exactly once, and the queue must stay well
- * formed. A lost or doubled post fails the counts; a corrupted queue crashes
- * or hangs this test.
+/* Smoke test: one thread posts while the main thread runs events, each time
+ * fast-forwarding to the earliest. Every post must run exactly once and the
+ * queue must stay well formed. A lost or doubled post fails the counts; a
+ * corrupted queue crashes or hangs this test.
  *
  * This cannot fail deterministically; it exercises the real concurrent path as
  * hard as is practical. */
-static void test_concurrent_post_and_drain(void **state)
+static void test_concurrent_post_and_run(void **state)
 {
     struct poster poster = {0, 0};
     sim_thread_t thread;
@@ -362,34 +297,29 @@ static void test_concurrent_post_and_drain(void **state)
 
     assert_int_equal(sim_thread_create(&thread, poster_thread, &poster), 0);
     while (!poster.done)
-        (void)sim_aio_update_queue();
+        (void)run_due_events();
     sim_thread_join(thread, NULL);
-    while (sim_aio_update_queue() != 0)
-        ;
+    while (sim_eventq_count() != 0)
+        (void)run_due_events();
 
     assert_int_equal(poster.posted, STRESS_POSTS);
-    assert_int_equal(callback_count, STRESS_POSTS);
-    for (size_t i = 0; i < NUM_UNITS; i++)
-        assert_false(sim_aio_posted_time(&many_units[i], NULL));
+    assert_int_equal(action_count, STRESS_POSTS);
+    assert_int_equal((int)sim_eventq_count(), 0);
 }
 
 int main(void)
 {
     const struct CMUnitTest tests[] = {
-        cmocka_unit_test_setup(test_drain_empty_queue, setup_aio_fixture),
-        cmocka_unit_test_setup(test_posted_unit_is_activated_once, setup_aio_fixture),
-        cmocka_unit_test_setup(test_posts_are_carried_out_in_order, setup_aio_fixture),
-        cmocka_unit_test_setup(test_queue_grows_for_many_posts, setup_aio_fixture),
-        cmocka_unit_test_setup(test_delay_is_adjusted_for_latency, setup_aio_fixture),
-        cmocka_unit_test_setup(test_notbefore_delay_is_not_adjusted, setup_aio_fixture),
-        cmocka_unit_test_setup(test_second_post_makes_activation_absolute, setup_aio_fixture),
-        cmocka_unit_test_setup(test_completion_check_runs_after_activation, setup_aio_fixture),
-        cmocka_unit_test_setup(test_unit_reposted_during_callback_is_not_lost, setup_aio_fixture),
-        cmocka_unit_test_setup(test_nested_drain_delivers_each_post_once, setup_aio_fixture),
-        cmocka_unit_test_setup(test_unit_waiting_in_a_drain_is_still_pending, setup_aio_fixture),
-        cmocka_unit_test_setup(test_pending_events_are_listed, setup_aio_fixture),
+        cmocka_unit_test_setup(test_posted_unit_is_queued_and_runs_once, setup_aio_fixture),
+        cmocka_unit_test_setup(test_short_delays_run_in_post_order, setup_aio_fixture),
+        cmocka_unit_test_setup(test_notbefore_post_is_not_shortened, setup_aio_fixture),
+        cmocka_unit_test_setup(test_second_post_activate_ignored_abs_replaces, setup_aio_fixture),
+        cmocka_unit_test_setup(test_completion_check_runs_before_posted_action, setup_aio_fixture),
+        cmocka_unit_test_setup(test_completion_that_requeues_skips_the_action, setup_aio_fixture),
+        cmocka_unit_test_setup(test_bursts_are_capped_while_async_is_enabled, setup_aio_fixture),
+        cmocka_unit_test_setup(test_capped_bursts_keep_time_exact, setup_aio_fixture),
         cmocka_unit_test_setup(test_a_is_active_hook_counts_as_pending, setup_aio_fixture),
-        cmocka_unit_test_setup(test_concurrent_post_and_drain, setup_aio_fixture),
+        cmocka_unit_test_setup(test_concurrent_post_and_run, setup_aio_fixture),
     };
     int failures;
 

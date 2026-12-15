@@ -4546,7 +4546,6 @@ if ((reason = build_dev_tab ()) != SCPE_OK)            /* build, chk dib_tab */
    watch_stop = 0;
 
    while ( reason == 0) {                                /* loop until ABORT */
-      aio_check_event();                                 /* queue async events */
       if (sim_burst_expired()) {                           /* check clock queue */
          if ((reason = sim_process_event()) != SCPE_OK) {/* error?  stop sim */
 #if ITS
@@ -4844,7 +4843,6 @@ in_loop:
 #endif
          }
          /* Handle events during a indirect loop */
-         aio_check_event();                                 /* queue async events */
          sim_burst_consume(1);
          if (sim_burst_expired()) {
               if ((reason = sim_process_event()) != SCPE_OK) {
@@ -8436,7 +8434,6 @@ mul_done:
               set_reg(AC, AOB(AD));
 #endif
               do {
-                  aio_check_event();                  /* queue async events */
                   if (sim_burst_expired()) {
                       if ((reason = sim_process_event()) != SCPE_OK) {
                           f_pc_inh = 1;
@@ -11631,7 +11628,6 @@ its_wr:
                            AD = ((AR + (AD << 18)) & LMASK) | ((AR + AD) & RMASK);
                            set_reg(AC, AOB(AD));
                            do {
-                               aio_check_event();              /* queue async events */
                                if (sim_burst_expired()) {
                                    if ((reason = sim_process_event()) != SCPE_OK) {
                                        f_pc_inh = 1;

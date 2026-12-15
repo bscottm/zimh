@@ -30,8 +30,6 @@ extern sim_mutex_t sim_tmxr_poll_lock;
 extern sim_thread_t sim_asynch_main_threadid;
 /* Atomic masquerading as a bool. */
 extern sim_atomic_value_t sim_idle_wait;
-/* Pending countdown to periodic pending event check. */
-extern int32_t sim_asynch_check;
 extern int32_t sim_asynch_latency;
 /* Instruction latency penalty between async event checks. */
 extern int32_t sim_asynch_inst_latency;
@@ -54,7 +52,7 @@ extern int32_t sim_asynch_inst_latency;
 #        if defined(SIM_ASYNCH_MUX)
 #            define AIO_CANCEL(uptr)                                                                                   \
                 if (((uptr)->dynflags & UNIT_TM_POLL) && !((uptr)->next) &&                                            \
-                    !((uptr)->event_queued) && !sim_aio_posted_time((uptr), NULL)) {                   \
+                    !sim_equeue_is_queued(uptr)) {                   \
                     (uptr)->a_polling_now = false;                                                                     \
                     sim_tmxr_poll_count -= (uptr)->a_poll_waiter_count;                                                \
                     (uptr)->a_poll_waiter_count = 0;                                                                   \
@@ -81,7 +79,6 @@ extern int32_t sim_asynch_inst_latency;
                 }                                                                                                      \
                 sim_mutex_unlock(&sim_tmxr_poll_lock);                                                                 \
             }                                                                                                          \
-            sim_aio_update_queue();                                                                                    \
             }                                                                                                          \
             while (0)
 
@@ -105,34 +102,18 @@ t_stat aio_cleanup();
 void aio_in_main_thread(UNIT *unit);
 
 /* Cross-thread activation.
- *
- * Only the simulator's main thread may touch the event queues. Another thread
- * (a network reader, a disk worker) that wants a UNIT activated posts the
- * request instead, and the main thread carries it out at its next check.
- * Posts wait, in the order they were made, in a small queue of by-value
- * records guarded by a mutex. The main thread tests a lock-free count first,
- * so checking an empty queue costs one atomic load.
- *
- * A UNIT has at most one post waiting. Posting it again keeps the first
- * delay and makes the activation absolute (as sim_activate_abs). */
 
-/* Carry out the posts that are waiting when called: take each off the queue,
- * call its activation function, then the UNIT's completion check. A UNIT
- * posted again meanwhile waits for the next call. Returns the number carried
- * out. Safe to call re-entrantly, as an activation function may cancel. */
-int sim_aio_update_queue(void);
+ * Only the simulator\x27s main thread may touch the UNITs' service state, but
+ * another thread (a network reader, a disk worker) may queue a UNIT by
+ * posting it: the UNIT goes directly into the event queue (see
+ * simevents/sim_event_queue.h), marked as posted, and the simulator notices it
+ * when its burst ends, at most sim_asynch_inst_latency instructions later.
+ * When a posted event falls due, the UNIT's a_check_completion runs before
+ * its action. If that requeued the UNIT, the action is skipped. */
 
-/* Post an activation of `uptr` by `caller` after `event_time` instructions.
- * Callable from any thread. */
-void sim_aio_activate (ACTIVATE_API caller, UNIT *uptr, int32_t event_time);
-
-/* Is a post for `uptr` waiting? If so, and `event_time` is not NULL, it
- * receives the delay posted. */
-bool sim_aio_posted_time(const UNIT *uptr, int32_t *event_time);
-
-/* Copy up to `max` waiting posts, oldest first, to `units` and `event_times`
- * and return how many were copied. For SHOW QUEUE. */
-size_t sim_aio_pending_events(UNIT **units, int32_t *event_times, size_t max);
+/* Post an activation of `uptr` of the given kind after `event_time`
+ * instructions. Callable from any thread. */
+void sim_aio_post(UNIT *uptr, int32_t event_time, SIM_POST_KIND kind);
 
 /* Simulator thread predicate. */
 static inline bool aio_main_thread()
@@ -141,17 +122,6 @@ static inline bool aio_main_thread()
     return sim_thread_equal(sim_thread_self(), sim_asynch_main_threadid);
 #    else
     return true;
-#    endif
-}
-
-/* Check if the event check countdown has expired and process events if needed. */
-static inline void aio_check_event()
-{
-#    if defined(SIM_ASYNCH_IO)
-    if (0 > --sim_asynch_check) {
-        sim_aio_update_queue();
-        sim_asynch_check = sim_asynch_inst_latency;
-    }
 #    endif
 }
 

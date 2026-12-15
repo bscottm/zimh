@@ -131,29 +131,37 @@ late-check loss above was real.
 
 ## Asynchronous posts
 
-Only the main thread may touch the event queues, because the countdown
-(`sim_interval`) is a plain variable the CPU decrements. A thread that wants a
-UNIT activated therefore *posts* the request, and the main thread carries it
-out at its next check. This used to be a lock-free stack threaded through
-`UNIT::a_next`, with an atomic flag per UNIT to stop a UNIT being pushed
-twice, and it delivered newest-first. It is now (`src/runtime/sim_aio.c`):
+A thread other than the simulator's (a network reader, a disk worker) posts a
+UNIT with `sim_aio_post()`. The UNIT goes **directly into the event queue**, in
+one step, under the queue's mutex. There is no second phase, no post FIFO, no
+per-instruction `aio_check_event()` and no `sim_asynch_check`.
 
-- a FIFO of by-value records `{unit, activation function, delay}` under a
-  mutex, so nothing is stored in the UNIT and posts are carried out in the
-  order made;
-- an atomic count the main thread reads first, so checking an empty queue
-  still costs one atomic load and takes no lock;
-- the same one-post-per-UNIT rule: posting a UNIT that already has a post
-  waiting keeps the first delay and makes the activation absolute;
-- a drain that takes the posts present when it starts, one at a time, so a
-  UNIT stays pending until its own post is carried out, a UNIT posted again by
-  an activation waits for the next drain, and a nested drain (`sim_cancel`
-  drains) cannot repeat or lose a post.
+- **Locking.** `aio_init` enables locking in `event_queue.c`; every access to
+  the heap then holds one mutex. Measured: `sim_process_event` with nothing
+  due 19 ns unlocked, 51 ns locked; activate plus cancel 92 ns, 175 ns.
+- **Time.** A worker cannot read the burst count, so it places the event
+  relative to the time the current burst *began* (`burst_start`), shortened by
+  half the interrupt latency as the two-phase code did. Not-before posts use
+  the same base and are exact.
+- **Noticing it.** A worker cannot shorten the burst either. Instead, once a
+  worker has posted (and while `sim_asynch_enabled`), every burst is capped at
+  `sim_asynch_inst_latency` (4 usec of instructions), so a post waits at most
+  one capped burst. Before the first post bursts are not capped, so a
+  simulator that never uses asynchronous I/O pays nothing; only the first post
+  can wait longer. Capped cost: about 51 ns per 4 usec, 1.3 percent.
+- **Idle.** If the simulator is sleeping in `sim_idle`, the post signals it;
+  on waking it ends its burst (`sim_burst_expire`) so the queue is looked at
+  at once.
+- **Completion checks.** The disk and tape layers need their completion
+  callback (`UNIT::a_check_completion`) run on the simulator's thread. A posted
+  event is marked (`SIM_UNIT_EVENT::posted`); when it falls due the check runs
+  before the action, and if the check queued the UNIT again (as the disk
+  callbacks do, with `sim_activate_notbefore`) the action is skipped. This runs
+  the callback when the event falls due, `asynch_io_latency` later than the
+  two-phase code did.
+- **Plain posts** are ignored if the UNIT is already queued; absolute and
+  not-before posts replace the queued event.
 
-Posting cannot become a direct heap insert yet. A new earliest event has to
-change `sim_interval`, and another thread must not write it. That needs the
-burst API's capped countdown (`projects/sim_burst_api.md`, step 3); until
-then the second phase stays, and is just much simpler.
 ## Risks and open items
 
 - **Hot path.** `sim_interval` is still the only thing the CPU touches per

@@ -69,4 +69,31 @@ bool sim_eventq_remaining(const UNIT *uptr, double *remaining);
 /* Number of queued events. */
 size_t sim_eventq_count(void);
 
+/* Is `uptr` queued? Unlike reading UNIT::event_queued directly, this is
+ * safe while other threads post events. */
+bool sim_eventq_is_queued(const UNIT *uptr);
+
+/* Posting events from other threads.
+ *
+ * A thread other than the simulator's can queue a UNIT directly, in one step.
+ * It does not know the simulation time (the burst count belongs to the
+ * simulator's thread), so the event is placed relative to the time the
+ * current burst began, and the simulator notices it when the burst ends. To
+ * bound that wait, while asynchronous I/O is enabled every burst is capped at
+ * sim_asynch_inst_latency instructions.
+ * Everything that touches the queue holds a mutex once sharing is enabled. */
+
+/* Start or stop locking the queue. Enabled by aio_init when asynchronous
+ * I/O is built; a no-op otherwise. */
+void sim_eventq_enable_sharing(bool enable);
+
+/* Queue `uptr` from another thread, `delay` instructions from the start of
+ * the current burst (less half the burst cap, the average time before it
+ * is noticed). The event is marked posted. */
+void sim_eventq_post(UNIT *uptr, int32_t delay, SIM_POST_KIND kind);
+
+/* Was the event most recently returned by sim_eventq_pop_due posted by
+ * another thread? Then its UNIT's completion check runs before its action. */
+bool sim_eventq_popped_posted(void);
+
 #endif

@@ -3949,7 +3949,6 @@ sim_debug_unit (ctx->dbit, uptr, "sim_disk_reset(unit=%d)\n", (int)(uptr - ctx->
 
 _sim_disk_io_flush(uptr);
 aio_in_main_thread(uptr);
-sim_aio_update_queue();
 return SCPE_OK;
 }
 

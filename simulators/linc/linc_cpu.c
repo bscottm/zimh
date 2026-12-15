@@ -801,7 +801,6 @@ t_stat cpu_do(void)
   /* Can not return from DO until the instruction is done,
      i.e. not paused. */
   while (paused) {
-    aio_check_event();
     if (sim_burst_expired()) {
       if ((stat = sim_process_event()) != SCPE_OK)
         return stat;
@@ -914,7 +913,6 @@ t_stat sim_instr(void)
   ENI = 0;
 
   for (;;) {
-    aio_check_event();
     if (sim_burst_expired()) {
       if ((stat = sim_process_event()) != SCPE_OK)
         return stat;

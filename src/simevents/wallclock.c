@@ -278,7 +278,6 @@ static bool wallclock_cancel(UNIT *uptr)
 {
     UNIT *timer_unit = timer_unit_for(uptr);
 
-    sim_aio_update_queue();
     if (wallclock_heap == NULL || !sim_event_cancel(wallclock_heap, timer_unit, NULL))
         return false;
 
