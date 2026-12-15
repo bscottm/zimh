@@ -34,14 +34,6 @@
 #include "test_simh_personality.h"
 #include "test_support.h"
 
-#if defined(CMOCKA_VERSION_MAJOR) && CMOCKA_VERSION_MAJOR >= 2
-#    define sim_assert_int_in_range(val, min, max) assert_int_in_range((val), (min), (max))
-#    define sim_assert_uint_in_range(val, min, max) assert_uint_in_range((val), (min), (max))
-#else
-#    define sim_assert_int_in_range(val, min, max) assert_in_range((val), (min), (max))
-#    define sim_assert_uint_in_range(val, min, max) assert_in_range((val), (min), (max))
-#endif
-
 #define NUM_TARGET_UNITS 40
 #define BASE_MSEC 1024000u /* 1024.0 s: exactly representable as a double */
 #define BASE_SECS 1024.0
