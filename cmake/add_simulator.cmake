@@ -214,6 +214,7 @@ list(APPEND ADD_SIMULATOR_1ARG
 list(APPEND ADD_SIMULATOR_NARG
     "DEFINES"
     "INCLUDES"
+    "LIBS"
     "SOURCES"
     "TEST_ARGS"
 )
@@ -230,6 +231,7 @@ list(APPEND ADD_SIMULATOR_NARG
 ##           [SOURCES source_files...]
 ##           [INCLUDES include_dirs...]
 ##           [DEFINES defines...]
+##           [LIBS libraries...]
 ##           [FEATURE_INT64]
 ##           [FEATURE_FULL64]
 ##           [FEATURE_VIDEO]
@@ -338,6 +340,11 @@ function (simh_executable_template _targ)
         endforeach ()
 
         target_include_directories("${_targ}" PUBLIC "${_normalized_includes}")
+    endif ()
+
+    ## Additional libraries, added before the SIMH runtime.
+    if (DEFINED SIMH_LIBS)
+        target_link_libraries(${_targ} PUBLIC "${SIMH_LIBS}")
     endif ()
 
     if (WITH_VIDEO)

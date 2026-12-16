@@ -28,7 +28,9 @@ int32_t vid_cursor_y;
 bool vid_mouse_b1 = false;
 bool vid_mouse_b2 = false;
 bool vid_mouse_b3 = false;
+#if defined(USE_SIM_VIDEO)
 static VID_QUIT_CALLBACK vid_quit_callback = NULL;
+#endif
 static VID_GAMEPAD_CALLBACK motion_callback[10];
 static VID_GAMEPAD_CALLBACK button_callback[10];
 static int vid_gamepad_inited = 0;
@@ -66,7 +68,9 @@ void sim_video_reset_test_gamepad_callbacks(void)
 
 t_stat vid_register_quit_callback (VID_QUIT_CALLBACK callback)
 {
+#if defined(USE_SIM_VIDEO)
 vid_quit_callback = callback;
+#endif
 return SCPE_OK;
 }
 

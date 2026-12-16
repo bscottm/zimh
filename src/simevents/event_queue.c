@@ -65,12 +65,14 @@ void sim_eventq_enable_sharing(bool enable)
 }
 #endif
 
+#if defined(SIM_ASYNCH_IO)
 /* The longest burst: a post is noticed when the burst ends, so once another
  * thread has posted (the simulator is doing asynchronous I/O) bursts are held
  * to the interrupt latency. Until then they are not: a simulator that never
  * posts keeps its long bursts, and only the first post can wait longer.
  * 0 means no limit. */
 static bool posted_ever;
+#endif
 
 static int32_t burst_cap(void)
 {
@@ -117,7 +119,9 @@ void sim_eventq_reset(void)
     burst_start = 0.0;
     rtime_offset = 0;
     sim_burst_count_ = 0;
+#if defined(SIM_ASYNCH_IO)
     posted_ever = false;
+#endif
     QUEUE_UNLOCK();
 }
 
@@ -198,7 +202,9 @@ void sim_eventq_post(UNIT *uptr, int32_t delay, SIM_POST_KIND kind)
     bool was_head;
 
     QUEUE_LOCK();
+#if defined(SIM_ASYNCH_IO)
     posted_ever = true;
+#endif
     /* Another thread does not know the time. It uses the time the current
      * burst began, which is at most one burst (the cap) behind. */
     if (kind == SIM_POST_NOTBEFORE) {
