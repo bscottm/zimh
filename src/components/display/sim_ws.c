@@ -75,7 +75,6 @@ int (*vid_display_kb_event_process)(SIM_KEY_EVENT *kev) = NULL;
 
 static int xpixels, ypixels;
 static int pix_size = PIX_SIZE;
-static const char *window_name;
 static uint32_t *colors = NULL;
 static uint32_t ncolors = 0, size_colors = 0;
 static uint32_t *surface = NULL;
@@ -403,7 +402,6 @@ ws_init(const char *name, int xp, int yp, int colors, void *dptr)
     cross_cursor = ws_create_cursor (cross);
     xpixels = xp;
     ypixels = yp;
-    window_name = name;
     surface = (uint32_t *)realloc (surface, xpixels*ypixels*sizeof(*surface));
     ret = (0 == vid_open ((DEVICE *)dptr, name, xp*pix_size, yp*pix_size, 0));
     if (ret)

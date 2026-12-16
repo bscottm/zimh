@@ -388,6 +388,9 @@ void eth_fix_ip_xsum_offload(ETH_DEV *dev, const u_char *msg, int len)
     /* Destined for this host and an IP frame? */
     if (dev->have_host_nic_phy_addr && memcmp(msg + 6, dev->host_nic_phy_hw_addr, 6) == 0 && ntohs(*proto) == 0x0800) {
         struct IPHeader *IP = (struct IPHeader *)&msg[14];
+        struct UDPHeader *UDP;
+        struct TCPHeader *TCP;
+        struct ICMPHeader *ICMP;
         uint16_t orig_checksum;
 
         if (IP_VERSION(IP) != 4)
@@ -405,7 +408,7 @@ void eth_fix_ip_xsum_offload(ETH_DEV *dev, const u_char *msg, int len)
 
         switch (IP->proto) {
         case IPPROTO_UDP:
-            struct UDPHeader *UDP = (struct UDPHeader *)(((char *)IP) + IP_HLEN(IP));
+            UDP = (struct UDPHeader *)(((char *)IP) + IP_HLEN(IP));
             if (ntohs(UDP->length) > (len - IP_HLEN(IP)))
                 return; /* packet contained length exceeds packet size */
             if (UDP->checksum == 0)
@@ -418,7 +421,7 @@ void eth_fix_ip_xsum_offload(ETH_DEV *dev, const u_char *msg, int len)
                 eth_packet_trace(dev, msg, len, "reading UDP header Checksum Fixed");
             break;
         case IPPROTO_TCP:
-            struct TCPHeader *TCP = (struct TCPHeader *)(((char *)IP) + IP_HLEN(IP));
+            TCP = (struct TCPHeader *)(((char *)IP) + IP_HLEN(IP));
             orig_checksum = TCP->checksum;
             TCP->checksum = 0;
             TCP->checksum = pseudo_checksum(ntohs(IP->total_len) - IP_HLEN(IP), IPPROTO_TCP, &IP->source_ip,
@@ -427,7 +430,7 @@ void eth_fix_ip_xsum_offload(ETH_DEV *dev, const u_char *msg, int len)
                 eth_packet_trace(dev, msg, len, "reading TCP header Checksum Fixed");
             break;
         case IPPROTO_ICMP:
-            struct ICMPHeader *ICMP = (struct ICMPHeader *)(((char *)IP) + IP_HLEN(IP));
+            ICMP = (struct ICMPHeader *)(((char *)IP) + IP_HLEN(IP));
             orig_checksum = ICMP->checksum;
             ICMP->checksum = 0;
             ICMP->checksum = ip_checksum((uint16_t *)ICMP, ntohs(IP->total_len) - IP_HLEN(IP));
