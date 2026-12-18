@@ -1874,7 +1874,7 @@ wait_loop:
             reason = STOP_IBKPT;
             sim_debug(DEBUG_EXP, my_dev, "Process Event test reason %08x interval %08x\n",
                reason, sim_burst_left());
-            sim_event_execute_now();                        /* count down */
+            sim_burst_expire();                             /* stopping: end the burst, keep time */
             break;
         }
 #endif
