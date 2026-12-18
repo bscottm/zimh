@@ -135,6 +135,19 @@ catch-up, `update_sim_time()` accounting, `sim_idle()`, and each idiom above.
 - `sim_idle_rate_ms` was a file-static in `sim_timer.c`; it is now exported
   from `sim_timer.h` but still a bare global. It should be exposed through
   an accessor or move with the timer state.
+- `aio_set_interrupt_latency()` (`src/include/sim_aio.h`) sets the async burst
+  cap and its math is unsafe: a negative `sim_asynch_latency` wraps in the
+  `uintmax_t` product; the result is cast to `int32_t` unchecked, so a large
+  one goes negative (and a non-positive cap means "no cap" in
+  `event_queue.c`); a zero rate gives a cap of one instruction, which makes
+  `sim_process_event` run after every instruction once a worker has posted;
+  and its callers pass signed products (`tmr_poll*clk_tps` in ten VAX files,
+  `rtc->currd * ticksper` in `sim_timer.c`) that overflow `int32_t` above
+  about 2.1 GIPS. Plan: compute in `double`, clamp to a floor (more than 1)
+  and `INT32_MAX`, take the rate from `sim_timer_inst_per_sec()` instead of
+  a parameter, and check whether the VAX calls duplicate the one in
+  `sim_timer.c` (two writers of one global). Extend `test_sim_aio.c` with a
+  table of typical, zero-rate, huge-rate, negative and overflowing cases.
 - `sim_timer_activate_after()` mixes unit-mapping, long-delay
   coscheduling, and queue placement in one 120-line function. It would be
   easier to test split into those three steps.

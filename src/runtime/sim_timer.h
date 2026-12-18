@@ -110,7 +110,8 @@ t_stat sim_clock_coschedule (UNIT *uptr, int32_t interval);
 t_stat sim_clock_coschedule_abs (UNIT *uptr, int32_t interval);
 t_stat sim_clock_coschedule_tmr (UNIT *uptr, int32_t tmr, int32_t ticks);
 t_stat sim_clock_coschedule_tmr_abs (UNIT *uptr, int32_t tmr, int32_t ticks);
-double sim_timer_inst_per_sec (void);
+double sim_timer_inst_per_sec (void);          /* 0 if no rate is known yet */
+double sim_timer_inst_per_sec_assumed (void);  /* never 0: assumes SIM_INITIAL_IPS if unknown */
 void sim_timer_precalibrate_execution_rate (void);
 int32_t sim_rtcn_tick_size (int32_t tmr);
 int32_t sim_rtcn_calibrated_tmr (void);
