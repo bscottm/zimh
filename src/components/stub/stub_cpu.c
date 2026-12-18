@@ -24,10 +24,11 @@
    in this Software without prior written authorization from Lars Brinkhoff.
 */
 
-#include "stub_defs.h"
-
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "stub_defs.h"
+#include "simevents/sim_events.h"
 
 /* Debug */
 #define DBG_CPU         0001

@@ -354,6 +354,7 @@
 #include "sim_time.h"
 #include "sim_timer.h"
 #include "sim_types.h"
+#include "simevents/sim_events.h"
 
 /* Internal routine - forward declaration */
 static int _eth_get_system_id (char *buf, size_t buf_size);

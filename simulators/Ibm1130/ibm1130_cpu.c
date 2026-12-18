@@ -483,7 +483,7 @@ static int32_t ibm1130_qcount (void)
     DEVICE *dptr;
 
     cnt = 0;
-    queued_count = sim_clock_queue_units (queued, sizeof (queued) / sizeof (queued[0]));
+    queued_count = sim_unit_eventq_units (queued, sizeof (queued) / sizeof (queued[0]));
     for (n = 0; n < queued_count; n++) {
         dptr = find_dev_from_unit (queued[n]);
         for (i=0; sim_devices[i]; i++)
@@ -562,7 +562,7 @@ t_stat sim_instr (void)
 #endif /* ifdef  GUI_SUPPORT     */
 
         if (sim_burst_expired()) {            /* any events timed out? */
-            if (sim_clock_queue_head() != NULL) {
+            if (sim_unit_eventq_head() != NULL) {
                 if ((status = sim_process_event()) != 0)
                     reason = simh_status_to_stopcode(status);
 

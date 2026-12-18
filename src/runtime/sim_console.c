@@ -130,10 +130,7 @@
 #include "sim_serial.h"
 #include "sim_types.h"
 #include "sim_timer.h"
-#include <ctype.h>
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_events.h"
 
 /* Forward declarations of platform specific routines */
 

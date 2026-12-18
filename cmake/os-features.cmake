@@ -34,6 +34,7 @@ target_include_directories(sim_support PRIVATE
     "${SIMH_COMPAT_ROOT}"
     "${SIMH_CORE_ROOT}"
     "${SIMH_INCLUDE_ROOT}"
+    "${SIMH_SOURCE_ROOT}"
     "${SIMH_RUNTIME_ROOT}"
 )
 
@@ -52,6 +53,7 @@ if(NOT TARGET aio_support)
         "${SIMH_INCLUDE_ROOT}"
         "${SIMH_CORE_ROOT}"
         "${SIMH_RUNTIME_ROOT}"
+        "${SIMH_SOURCE_ROOT}"
         "${SIMH_COMPAT_ROOT}"
     )
 endif()

@@ -74,7 +74,7 @@
 #include "sim_time.h"
 #include "sim_timer_internal.h"
 #include "sim_types.h"
-#include "simevents/sim_event_queue.h"
+#include "simevents/sim_events.h"
 #include "simevents/sim_wallclock.h"
 
 // Note: sim_platform.h -> sim_defs.h -> windows.h. Do not move.
@@ -1464,15 +1464,15 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
         return false;
     }
     if ((!sim_idle_enab) ||                              /* idling disabled */
-        (sim_clock_queue_head() == NULL) ||              /* or clock queue empty? */
-        ((sim_clock_queue_head() != NULL) &&             /* or clock queue not empty */
-         ((sim_clock_queue_head()->flags & UNIT_IDLE) == 0)) || /* and event not idle-able? */
+        (sim_unit_eventq_head() == NULL) ||              /* or clock queue empty? */
+        ((sim_unit_eventq_head() != NULL) &&             /* or clock queue not empty */
+         ((sim_unit_eventq_head()->flags & UNIT_IDLE) == 0)) || /* and event not idle-able? */
         (rtc->elapsed < sim_idle_stable)) {              /* or calibrated timer not stable? */
         sim_debug(DBG_IDL, &sim_timer_dev, "Can't idle: %s - elapsed: %d and %d/%d\n",
                   !sim_idle_enab ? "idle disabled"
                                  : ((rtc->elapsed < sim_idle_stable)
                                         ? "not stable"
-                                        : ((sim_clock_queue_head() != NULL) ? sim_uname(sim_clock_queue_head()) : "")),
+                                        : ((sim_unit_eventq_head() != NULL) ? sim_uname(sim_unit_eventq_head()) : "")),
                   rtc->elapsed, rtc->ticks, rtc->hz);
         sim_burst_consume(sin_cyc);
         return false;
@@ -1534,12 +1534,12 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
                   "waiting too long: w_ms=%d usecs, w_idle=%d usecs, sim_interval=%d, rtc->currd=%d\n", w_ms, w_idle,
                   sim_burst_left(), rtc->currd);
     in_nowait = false;
-    if (sim_clock_queue_head() == NULL)
+    if (sim_unit_eventq_head() == NULL)
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event in %d %s\n", w_ms, sim_burst_left(),
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event on %s in %d %s\n", w_ms,
-                  sim_uname(sim_clock_queue_head()), sim_burst_left(), sim_vm_interval_units);
+                  sim_uname(sim_unit_eventq_head()), sim_burst_left(), sim_vm_interval_units);
     cyc_since_idle = sim_gtime() - sim_idle_end_time; /* time since prior idle */
     act_ms = sim_idle_ms_sleep(w_ms);                 /* wait */
     rtc->clock_time_idled += act_ms;
@@ -1550,12 +1550,12 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
         act_cyc -= (int32_t)cyc_since_idle; /* account for cycles executed */
     sim_burst_consume(act_cyc);  /* count down sim_interval to reflect idle period */
     sim_idle_end_time = sim_gtime();        /* save idle completed time */
-    if (sim_clock_queue_head() == NULL)
+    if (sim_unit_eventq_head() == NULL)
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event in %d %s\n", act_ms, sim_burst_left(),
                   sim_vm_interval_units);
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event on %s in %d %s\n", act_ms,
-                  sim_uname(sim_clock_queue_head()), sim_burst_left(), sim_vm_interval_units);
+                  sim_uname(sim_unit_eventq_head()), sim_burst_left(), sim_vm_interval_units);
     return true;
 }
 

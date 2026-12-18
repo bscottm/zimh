@@ -79,6 +79,7 @@
 #include "sim_tape.h"
 #include "sim_tape_internal.h"
 #include "sim_types.h"
+#include "simevents/sim_events.h"
 
 static struct sim_tape_fmt {
     const char          *name;                          /* name */

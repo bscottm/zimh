@@ -12,6 +12,7 @@
 
 #include "sim_defs.h"
 #include "scp.h"
+#include "simevents/sim_events.h"
 
 /* Shared breakpoint status exported to simulators and SCP command code. */
 uint32_t sim_brk_summ = 0;

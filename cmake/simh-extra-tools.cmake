@@ -37,7 +37,8 @@ target_include_directories(frontpaneltest PUBLIC
     "${SIMH_CORE_ROOT}"
     "${SIMH_INCLUDE_ROOT}"
     "${SIMH_RUNTIME_ROOT}"
-    "${SIMH_COMPONENTS_ROOT}")
+    "${SIMH_COMPONENTS_ROOT}"
+    "${SIMH_SOURCE_ROOT}")
 target_link_libraries(frontpaneltest PUBLIC sim_support aio_support)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")

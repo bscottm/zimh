@@ -31,6 +31,7 @@
 #include "scp_unit.h"
 #include "sim_timer.h"
 #include "sim_timer_internal.h"
+#include "simevents/sim_events.h"
 #include "simevents/sim_wallclock.h"
 #include "xalloc.h"
 

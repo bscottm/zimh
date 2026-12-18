@@ -1,9 +1,15 @@
 # Replace `sim_clock_queue` with a min-heap
 
 Status: steps 1-3 done (see Staging). It is the prerequisite for
-step 2 of `projects/sim_burst_api.md` (move clock-queue head tracking behind
-an API), and it is the natural place to unify the instruction-count queue,
-the wallclock queue (`src/simevents/`) and the asynchronous I/O queue.
+step 2 of `projects/sim_burst_api.md` (move unit-event-queue head tracking
+behind an API), and it is the natural place to unify the instruction-count
+queue, the wallclock queue (`src/simevents/`) and the asynchronous I/O queue.
+
+Naming: the queue this replaces was `sim_clock_queue`, which is now the
+*unit event queue* (`sim_unit_eventq_head`, `sim_unit_eventq_units`, in
+`src/simevents/sim_events.h`): it holds UNIT events keyed by instruction time.
+"Clock" now means only the wallclock queue and the timers. The old name
+appears below where it describes the old list.
 
 ## Problem
 
@@ -77,7 +83,7 @@ the heap at `sim_process_event` / `aio_check_event`. That is the point where
    covered. It was deleted once the list was gone; it is in git history
    (`SCP: Add a shadow heap that checks the event queue`).
 3. **Done.** `sim_clock_queue` is replaced by a heap keyed on absolute
-   instruction time (`src/simevents/event_queue.c`). Time is derived, not
+   instruction time, the unit event queue (`src/simevents/event_queue.c`). Time is derived, not
    stored: `sim_gtime() = burst_end - sim_interval`, where `burst_end` is the
    time at which `sim_interval` reaches zero (the earliest event's due time,
    or an idle burst ahead when the queue is empty). `update_sim_time()`,
@@ -176,7 +182,11 @@ per-instruction `aio_check_event()` and no `sim_asynch_check`.
   today.
 - **Delays are 32-bit.** `sim_interval` is `int32_t`, so no event is more than
   `INT_MAX` instructions ahead of "now"; `arm()` relies on that when it
-  converts a due time back to a countdown.
+  converts a due time back to a countdown. The activation API still takes raw
+  `int32` delays. A named non-negative delay type (the audit an earlier plan,
+  `EVENT_QUEUE_DELAY_TYPES.md`, proposed; removed because the overdue deltas
+  it separated no longer exist) remains an option, but is a call-site
+  migration across the simulators, not a queue change.
 - **Save/restore.** The saved time is `sim_gtime()`. Restoring sets time with
   `sim_eventq_set_time`, which shifts any queued events with it so they keep
   their distance from the present.

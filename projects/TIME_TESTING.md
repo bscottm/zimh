@@ -134,7 +134,7 @@ The `SIM_ASYNCH_CLOCKS` compile-time macro no longer exists. The wallclock
 queue (`src/simevents/wallclock.c`) is always built. It is a min-heap of
 host-time due events, polled by an ordinary UNIT in the instruction-count
 event queue; there is no timer thread and no lock (see
-`projects/timer_event_separation.md` and `projects/sim_burst_api.md`).
+`src/simevents/wallclock.c` and `projects/sim_burst_api.md`).
 
 - `sim_asynch_timer` is gone. Long `sim_activate_after` delays always use
   the wallclock queue, and the clock calibration and idle logic always use
