@@ -992,6 +992,7 @@ struct MEMFILE {
 #    include "scp.h"
 #    include "sim_console.h"
 #    include "sim_timer.h"
+#    include "simevents/sim_events.h"
 #    include "sim_fio.h"
 #    include "sim_printf_fmts.h"
 #    include "sim_aio.h"

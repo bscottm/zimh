@@ -106,7 +106,7 @@ void aio_in_main_thread(UNIT *unit);
  * Only the simulator\x27s main thread may touch the UNITs' service state, but
  * another thread (a network reader, a disk worker) may queue a UNIT by
  * posting it: the UNIT goes directly into the event queue (see
- * simevents/sim_event_queue.h), marked as posted, and the simulator notices it
+ * simevents/sim_events.h), marked as posted, and the simulator notices it
  * when its burst ends, at most sim_asynch_inst_latency instructions later.
  * When a posted event falls due, the UNIT's a_check_completion runs before
  * its action. If that requeued the UNIT, the action is skipped. */

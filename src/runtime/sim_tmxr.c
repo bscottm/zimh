@@ -322,14 +322,9 @@
 #include "sim_tmxr_internal.h"
 #include "sim_types.h"
 #include "sim_ether.h"
+#include "simevents/sim_events.h"
 #include "scp.h"
 #include "xalloc.h"
-
-#include <ctype.h>
-#include <math.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
 
 /* Telnet protocol constants - negatives are for init'ing signed char data */
 

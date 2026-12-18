@@ -15,6 +15,7 @@
 #include "scp.h"
 #include "scp_pcre2.h"
 #include "sim_tmxr.h"
+#include "simevents/sim_events.h"
 
 /* Initialize one SEND context with the standard default timing values. */
 void sim_send_init_context(SEND *snd, DEVICE *dptr, uint32_t dbit)

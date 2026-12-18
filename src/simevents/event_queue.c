@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /*
- * The instruction-count event queue. See sim_event_queue.h.
+ * The instruction-count event queue. See sim_events.h.
  */
 
 #include <stdlib.h>
 
 #include "sim_defs.h"
 #include "scp.h"
-#include "simevents/sim_event_queue.h"
+#include "simevents/sim_events.h"
 #include "simevents/sim_wallclock.h"
 #include "xalloc.h"
 
@@ -316,7 +316,7 @@ void sim_event_execute_now(void)
     sim_burst_count_ = 0;
 }
 
-UNIT *sim_clock_queue_head(void)
+UNIT *sim_unit_eventq_head(void)
 {
     UNIT *unit;
 
@@ -326,7 +326,7 @@ UNIT *sim_clock_queue_head(void)
     return unit;
 }
 
-size_t sim_clock_queue_units(UNIT **units, size_t max)
+size_t sim_unit_eventq_units(UNIT **units, size_t max)
 {
     size_t count;
     SIM_UNIT_EVENT *events;

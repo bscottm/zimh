@@ -25,7 +25,7 @@
 #include "scp.h"
 #include "sim_defs.h"
 #include "sim_tempfile.h"
-#include "simevents/sim_event_queue.h"
+#include "simevents/sim_events.h"
 #include "test_scp_fixture.h"
 #include "test_simh_personality.h"
 #include "test_support.h"
@@ -121,7 +121,7 @@ static void test_activation_orders_events_by_time(void **state)
     assert_int_equal(sim_activate(unit_at(2), 20), SCPE_OK);
 
     assert_int_equal(sim_qcount(), 3);
-    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(1));
     assert_int_equal(sim_burst_left(), 10);
     assert_int_equal(sim_activate_time(unit_at(1)), 11); /* time + 1 */
     assert_int_equal(sim_activate_time(unit_at(2)), 21);
@@ -274,7 +274,7 @@ static void test_activate_abs_requeues_active_unit(void **state)
     assert_int_equal(sim_activate_abs(unit_at(0), 30), SCPE_OK);
 
     assert_int_equal(sim_qcount(), 2);
-    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(1));
     assert_int_equal(sim_activate_time(unit_at(1)), 21);
     assert_int_equal(sim_activate_time(unit_at(0)), 31);
 }
@@ -308,7 +308,7 @@ static void test_cancel_head_event_moves_countdown(void **state)
 
     assert_int_equal(sim_cancel(unit_at(0)), SCPE_OK);
 
-    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(1));
     assert_int_equal(sim_burst_left(), 21); /* 25 minus the 4 already executed */
     assert_int_equal(sim_activate_time(unit_at(1)), 22);
 }
@@ -347,7 +347,7 @@ static void test_cancel_last_event_empties_queue(void **state)
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_cancel(unit_at(0)), SCPE_OK);
 
-    assert_null(sim_clock_queue_head());
+    assert_null(sim_unit_eventq_head());
     assert_int_equal(sim_qcount(), 0);
     assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
     assert_int_equal(sim_activate_time(unit_at(0)), 0);
@@ -431,7 +431,7 @@ static void test_late_check_of_last_event_empties_queue(void **state)
 
     assert_int_equal(run_instructions(13), SCPE_OK); /* interval is now -3 */
     assert_int_equal(service_calls, 1);
-    assert_null(sim_clock_queue_head());
+    assert_null(sim_unit_eventq_head());
     assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
@@ -447,7 +447,7 @@ static void test_late_check_of_all_events_empties_queue(void **state)
     assert_int_equal(service_calls, 2);
     assert_int_equal((int)service_order[0], 0);
     assert_int_equal((int)service_order[1], 1);
-    assert_null(sim_clock_queue_head());
+    assert_null(sim_unit_eventq_head());
     assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
 
@@ -522,7 +522,7 @@ static void test_events_queued_by_service_wait_their_turn(void **state)
     unit_at(0)->action = chaining_svc; /* queues unit 1, 7 instructions on */
     assert_int_equal(run_instructions(5), SCPE_OK);
     assert_int_equal(sim_burst_left(), 7);
-    assert_ptr_equal(sim_clock_queue_head(), unit_at(1));
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(1));
 }
 
 /* Setting the time moves it without moving the events' distance from now. */
@@ -606,19 +606,19 @@ static void test_queue_units_lists_in_due_order(void **state)
 
     (void)state;
 
-    assert_int_equal((int)sim_clock_queue_units(units, 4), 0);
-    assert_null(sim_clock_queue_head());
+    assert_int_equal((int)sim_unit_eventq_units(units, 4), 0);
+    assert_null(sim_unit_eventq_head());
 
     assert_int_equal(sim_activate(unit_at(2), 30), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 20), SCPE_OK);
 
-    assert_int_equal((int)sim_clock_queue_units(units, 4), 3);
+    assert_int_equal((int)sim_unit_eventq_units(units, 4), 3);
     assert_ptr_equal(units[0], unit_at(0));
     assert_ptr_equal(units[1], unit_at(1));
     assert_ptr_equal(units[2], unit_at(2));
-    assert_int_equal((int)sim_clock_queue_units(units, 2), 2);
-    assert_int_equal((int)sim_clock_queue_units(units, 0), 0);
+    assert_int_equal((int)sim_unit_eventq_units(units, 2), 2);
+    assert_int_equal((int)sim_unit_eventq_units(units, 0), 0);
 }
 
 /* Cancelling everything leaves an empty queue and an idle burst. */
@@ -630,7 +630,7 @@ static void test_cancel_all_events(void **state)
     assert_int_equal(sim_activate(unit_at(1), 20), SCPE_OK);
     sim_cancel_all_events();
 
-    assert_null(sim_clock_queue_head());
+    assert_null(sim_unit_eventq_head());
     assert_int_equal(sim_qcount(), 0);
     assert_int_equal(sim_burst_left(), NOQUEUE_WAIT);
 }
@@ -647,7 +647,7 @@ static void test_unused_queue_answers_empty(void **state)
     assert_false(sim_eventq_remove(unit_at(0)));
     assert_null(sim_eventq_pop_due());
     assert_int_equal((int)sim_eventq_count(), 0);
-    assert_null(sim_clock_queue_head());
+    assert_null(sim_unit_eventq_head());
     assert_int_equal((int)sim_qcount(), 0);
 }
 

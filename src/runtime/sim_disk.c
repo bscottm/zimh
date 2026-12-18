@@ -60,6 +60,7 @@ Internal routines:
 #include "sim_ether.h"
 #include "sim_types.h"
 #include "sim_uuid.h"
+#include "simevents/sim_events.h"
 
 #include <sys/stat.h>
 #include <time.h>

@@ -11,6 +11,7 @@
 #include "sim_sock.h"
 #include "sim_threads.h"
 #include "poll_compat.h"
+#include "simevents/sim_events.h"
 
 #include "sim_ether_internal.h"
 #include "simnetwork/eth_threads.h"

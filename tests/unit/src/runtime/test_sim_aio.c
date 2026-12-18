@@ -24,7 +24,7 @@
 #include "scp.h"
 #include "sim_defs.h"
 #include "sim_threads.h"
-#include "simevents/sim_event_queue.h"
+#include "simevents/sim_events.h"
 #include "test_simh_personality.h"
 
 #if defined(SIM_ASYNCH_IO)
@@ -96,7 +96,7 @@ static void test_posted_unit_is_queued_and_runs_once(void **state)
 
     sim_aio_post(&units[0], 100, SIM_POST_ACTIVATE);
     assert_true(sim_is_active(&units[0]));
-    assert_int_equal((int)sim_clock_queue_units(listed, NUM_UNITS), 1);
+    assert_int_equal((int)sim_unit_eventq_units(listed, NUM_UNITS), 1);
     assert_ptr_equal(listed[0], &units[0]);
     assert_int_equal(sim_activate_time(&units[0]), 100 - (LATENCY + 1) / 2 + 1);
 

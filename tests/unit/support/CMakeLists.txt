@@ -25,6 +25,7 @@ function(add_simh_unit_support_objects target core_library)
         ${SIMH_CORE_ROOT}
         ${SIMH_INCLUDE_ROOT}
         ${SIMH_RUNTIME_ROOT}
+        ${SIMH_SOURCE_ROOT}
     )
 
     target_compile_definitions(${target} PRIVATE
@@ -61,6 +62,7 @@ function(add_simh_unit_personality_objects target core_library)
         ${SIMH_CORE_ROOT}
         ${SIMH_INCLUDE_ROOT}
         ${SIMH_RUNTIME_ROOT}
+        ${SIMH_SOURCE_ROOT}
     )
 
     target_link_libraries(${target} PRIVATE sim_support)

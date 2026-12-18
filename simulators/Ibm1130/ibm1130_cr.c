@@ -2170,7 +2170,7 @@ void xio_1442_card (int32_t addr, int32_t func, int32_t modify)
 #define PCR_STATUS_EOF           8
 #define PCR_STATUS_PICKING      16
 
-#define PCR_STATUS_MSEC         150                 /* when idle, get status every 150 msec */
+#    define PCR_STATUS_MSEC 150 /* when idle, get status every 150 msec */
 
 typedef enum {
     PCR_STATE_IDLE,                                 /* nothing expected from the interface */
@@ -2388,7 +2388,9 @@ static void report_error (char *msg, DWORD err)
 static DWORD CALLBACK pcr_thread (LPVOID arg)
 {
     DWORD event;
-    long nrcvd, nread, nwritten;
+    DWORD nrcvd;
+    long nread;
+    DWORD nwritten;
     HANDLE objs[4];
     BOOL pick_queued = false, reset_queued = false;
 

@@ -44,7 +44,7 @@ Consequences:
 
 1. **Nothing can bound the burst.** An event that must fire soon (a wallclock
    event, or an asynchronous I/O completion posted by another thread) can only
-   be noticed when `sim_interval` expires. With an empty clock queue that is
+   be noticed when `sim_interval` expires. With an empty unit event queue that is
    `NOQUEUE_WAIT`, 1,000,000 instructions.
 2. **Only 8 of ~60 simulators call `aio_check_event()`.** The rest rely on
    `sim_process_event` being reached, so asynchronous delivery latency is
@@ -68,8 +68,9 @@ atomic in the hot path):
 - `sim_burst_remaining()`
 - `sim_burst_expire()`: replaces `sim_interval = 0`
 
-The burst becomes `min(time to clock-queue head, async cap)`. The time to
-the clock-queue head is tracked separately from the burst so that capped
+The burst becomes `min(time to unit-event-queue head, async cap)`. The time to
+the unit-event-queue head (formerly `sim_clock_queue`, now
+`sim_unit_eventq_head`) is tracked separately from the burst so that capped
 sub-bursts do not corrupt `update_sim_time()`.
 
 ### Async cap
@@ -93,7 +94,7 @@ corrected within one burst.
    change. Defining `sim_interval()` as a function-like macro makes the
    compiler find every unconverted use. The common idioms can be scripted;
    I7000 (about 165 references) and kx10 (58) need hand review.
-2. Move clock-queue head tracking behind the API. Do this *after*
+2. Move unit-event-queue head tracking behind the API. Do this *after*
    `projects/clock_queue_heap.md`: with absolute-keyed events the head's
    distance is derived rather than stored, which removes the `sim_interval`
    / `update_sim_time()` coupling this step would otherwise have to work

@@ -16,6 +16,7 @@ set(SIM_SOURCES
     ${SIMH_EVENTS_ROOT}/event_queue.c
     ${SIMH_EVENTS_ROOT}/minheap.c
     ${SIMH_EVENTS_ROOT}/wallclock.c
+    ${SIMH_EVENTS_ROOT}/sim_events.c
     ${SIMH_RUNTIME_ROOT}/sim_aio.c
     ${SIMH_RUNTIME_ROOT}/sim_card.c
     ${SIMH_RUNTIME_ROOT}/sim_console.c
@@ -38,7 +39,7 @@ set(SIM_SOURCES
     ${SIMH_RUNTIME_ROOT}/sim_tmxr.c
     ${SIMH_RUNTIME_ROOT}/sim_uuid.c
     ${SIMH_RUNTIME_ROOT}/sim_video.c)
-
+    
 set(SIM_VIDEO_SOURCES
     ${SIMH_COMPONENTS_ROOT}/display/display.c
     ${SIMH_COMPONENTS_ROOT}/display/sim_ws.c)
@@ -148,6 +149,7 @@ function(build_simcore _targ)
 
     ## Add extras to the AIO variant (which includes the Ethernet and network
     ## backends):
+
     target_link_libraries(${sim_aio_lib} PUBLIC
         simh_network
         aio_support
@@ -165,6 +167,7 @@ function(build_simcore _targ)
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             VERBATIM
         )
+
 
         add_dependencies(cppcheck "${_targ}_cppcheck")
     endif (ENABLE_CPPCHECK AND cppcheck_cmd)

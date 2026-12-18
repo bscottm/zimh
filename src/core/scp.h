@@ -134,30 +134,6 @@ t_stat test_lib_cmd (int32_t flag, const char *ptr);
 
 /* Utility routines */
 
-t_stat sim_process_event (void);
-t_stat sim_activate (UNIT *uptr, int32_t interval);
-t_stat _sim_activate (UNIT *uptr, int32_t interval);
-t_stat sim_activate_abs (UNIT *uptr, int32_t interval);
-t_stat sim_activate_notbefore (UNIT *uptr, int32_t rtime);
-t_stat sim_activate_after (UNIT *uptr, uint32_t usecs_walltime);
-t_stat sim_activate_after_d (UNIT *uptr, double usecs_walltime);
-t_stat _sim_activate_after (UNIT *uptr, double usecs_walltime);
-t_stat sim_activate_after_abs (UNIT *uptr, uint32_t usecs_walltime);
-t_stat sim_activate_after_abs_d (UNIT *uptr, double usecs_walltime);
-t_stat _sim_activate_after_abs (UNIT *uptr, double usecs_walltime);
-t_stat sim_cancel (UNIT *uptr);
-bool sim_is_active (UNIT *uptr);
-int32_t sim_activate_time (UNIT *uptr);
-int32_t _sim_activate_queue_time (UNIT *uptr);
-int32_t _sim_activate_time (UNIT *uptr);
-double sim_activate_time_usecs (UNIT *uptr);
-t_stat sim_run_boot_prep (int32_t flag);
-double sim_gtime (void);
-uint32_t sim_grtime (void);
-int32_t sim_qcount (void);
-UNIT *sim_clock_queue_head (void);                      /* earliest queued UNIT, or NULL if none */
-size_t sim_clock_queue_units (UNIT **units, size_t max);/* queued UNITs in due order; returns count */
-void sim_cancel_all_events (void);                      /* cancel every queued UNIT */
 t_stat assign_device (DEVICE *dptr, const char *cptr);
 t_stat deassign_device (DEVICE *dptr);
 t_stat reset_all (uint32_t start_device);
@@ -267,7 +243,7 @@ extern DEVICE sim_scp_dev;
  *         sim_process_event();
  *     sim_burst_consume(1);
  *
- * Simulation time is derived from the count (see simevents/sim_event_queue.h),
+ * Simulation time is derived from the count (see simevents/sim_events.h),
  * so code must go through these functions and never keep its own copy of it.
  * The count itself is private to them; it was once the global `sim_interval`.
  *

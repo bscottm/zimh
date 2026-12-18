@@ -8,7 +8,7 @@
 #if defined(SIM_ASYNCH_IO)
 #include "sim_threads.h"
 #include "sim_aio.h"
-#include "simevents/sim_event_queue.h"
+#include "simevents/sim_events.h"
 
 /* AIO condvar lock */
 sim_mutex_t sim_asynch_lock;
