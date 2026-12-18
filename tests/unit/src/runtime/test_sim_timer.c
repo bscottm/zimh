@@ -463,7 +463,10 @@ static void test_sim_timer_default_query_helpers_are_stable(void **state)
     assert_int_equal(sim_rtcn_calibrated_tmr(), 0);
     assert_int_equal(sim_rtcn_tick_size(0), 10000);
     assert_int_equal(sim_rtcn_tick_size(SIM_NTIMERS), 10000);
-    assert_true(sim_timer_inst_per_sec() >= 0.0);
+    /* No clock is calibrated and nothing has run: no rate is known (0), and a
+       caller that divides by it gets the uncalibrated assumption instead. */
+    assert_float_equal(sim_timer_inst_per_sec(), 0.0, 0.0);
+    assert_float_equal(sim_timer_inst_per_sec_assumed(), (double)SIM_INITIAL_IPS, 0.0);
 }
 
 /* Verify sim_os_msec uses the shared clock wrapper and ms conversion. */

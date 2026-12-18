@@ -2499,7 +2499,12 @@ void sim_stop_timer_services(void)
 
 /* Instruction Execution rate. */
 /*  returns a double since it is mostly used in double expressions and
-    to avoid overflow if/when strange timing delays might produce unexpected results */
+    to avoid overflow if/when strange timing delays might produce unexpected results
+
+    Returns 0 when no rate is known (no calibrated clock and no run yet). Callers
+    that convert times to instructions rely on that: the terminal multiplexer
+    and the expect code read 0 as "do not pace". A caller that DIVIDES by the
+    rate must not use it directly; see sim_timer_inst_per_sec_assumed. */
 
 double sim_timer_inst_per_sec(void)
 {
@@ -2515,10 +2520,20 @@ double sim_timer_inst_per_sec(void)
     return inst_per_sec;
 }
 
+/* The execution rate for a caller that divides by it: the known rate, or the
+   uncalibrated assumption (SIM_INITIAL_IPS) when none is known yet, never zero. */
+
+double sim_timer_inst_per_sec_assumed(void)
+{
+    double inst_per_sec = sim_timer_inst_per_sec();
+
+    return (inst_per_sec > 0.0) ? inst_per_sec : (double)sim_precalibrate_ips;
+}
+
 t_stat sim_timer_activate(UNIT *uptr, int32_t interval)
 {
     aio_in_main_thread(uptr);
-    return sim_timer_activate_after(uptr, (double)((interval * 1000000.0) / sim_timer_inst_per_sec()));
+    return sim_timer_activate_after(uptr, (double)((interval * 1000000.0) / sim_timer_inst_per_sec_assumed()));
 }
 
 t_stat sim_timer_activate_after(UNIT *uptr, double usec_delay)
@@ -2922,7 +2937,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
             result = tptr.due_gtime - sim_gtime();
             if (result < 0.0)
                 result = 0.0;
-            result = tptr.usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec())) + 1;
+            result = tptr.usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec_assumed())) + 1;
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) wallclock - %.0f usecs, inst_per_sec=%.0f\n", sim_uname(uptr),
                       result, sim_timer_inst_per_sec());
@@ -2959,21 +2974,21 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
 
         if ((uptr == rtc->clock_unit) && (uptr->event_queued || uptr->next)) {
             result = rtc->clock_unit->usecs_remaining +
-                     (1000000.0 * (sim_activate_time(&sim_timer_units[tmr]) - 1)) / sim_timer_inst_per_sec();
+                     (1000000.0 * (sim_activate_time(&sim_timer_units[tmr]) - 1)) / sim_timer_inst_per_sec_assumed();
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) clock - %.0f usecs, inst_per_sec=%.0f, usecs_remaining=%.0f\n",
                       sim_uname(uptr), result, sim_timer_inst_per_sec(), uptr->usecs_remaining);
             return result;
         }
         if ((uptr == &sim_timer_units[tmr]) && (uptr->event_queued || uptr->next)) {
-            result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec();
+            result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec_assumed();
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) clock - %.0f usecs, inst_per_sec=%.0f, usecs_remaining=%.0f\n",
                       sim_uname(uptr), result, sim_timer_inst_per_sec(), uptr->usecs_remaining);
             return result;
         }
     }
-    result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec();
+    result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec_assumed();
     sim_debug(DBG_QUE, &sim_timer_dev,
               "sim_timer_activate_time_usecs(%s) clock - %.0f usecs, inst_per_sec=%.0f, usecs_remaining=%.0f\n",
               sim_uname(uptr), result, sim_timer_inst_per_sec(), uptr->usecs_remaining);
