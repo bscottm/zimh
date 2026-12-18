@@ -14,6 +14,7 @@
  * sim_interval down by n and then calling sim_process_event().
  */
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +30,9 @@
 #include "test_scp_fixture.h"
 #include "test_simh_personality.h"
 #include "test_support.h"
+
+/* The ^C and SIGTERM handler, which scp.c exports but does not declare in a header. */
+void int_handler(int sig);
 
 /* SHOW QUEUE, which scp.c exports but does not declare in a header. */
 t_stat show_queue(FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
@@ -599,6 +603,26 @@ static void test_burst_expire_does_not_run_events_that_are_not_due(void **state)
     assert_float_equal(sim_gtime() - start, 0.0, 0.0);
     assert_int_equal(sim_burst_left(), 10);
 }
+
+/* The ^C handler asks the running simulator to stop soon. It ends the burst,
+ * and the next check returns SCPE_STOP without running any event. */
+static void test_interrupt_handler_ends_burst_and_stops(void **state)
+{
+    (void)state;
+
+    assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
+    assert_false(sim_burst_expired());
+
+    int_handler(SIGINT);
+    assert_true(stop_cpu);
+    assert_true(sim_burst_expired());
+
+    assert_int_equal(sim_process_event(), SCPE_STOP);
+    assert_false(stop_cpu);
+    assert_int_equal(service_calls, 0);
+    assert_true(sim_is_active(unit_at(0)));
+}
+
 /* The queued UNITs are listed in due order, up to the limit given. */
 static void test_queue_units_lists_in_due_order(void **state)
 {
@@ -768,6 +792,7 @@ int main(void)
         EVENT_TEST(test_rtime_rolls_over),
         EVENT_TEST(test_burst_expire_keeps_time_when_late),
         EVENT_TEST(test_burst_expire_does_not_run_events_that_are_not_due),
+        EVENT_TEST(test_interrupt_handler_ends_burst_and_stops),
         EVENT_TEST(test_queue_units_lists_in_due_order),
         EVENT_TEST(test_cancel_all_events),
         EVENT_TEST(test_unused_queue_answers_empty),

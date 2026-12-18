@@ -833,7 +833,7 @@ static int32_t sio0sCore(const int32_t port, const int32_t io, const int32_t dat
             return spi.sio_can_read | spi.sio_can_write;
         ch = sim_poll_kbd();                                /* no, try to get a character               */
         if ((ch == SCPE_OK) && stop_cpu) {
-            sim_event_execute_now();                               /* detect stop condition as soon as possible*/
+            sim_burst_expire();                                    /* detect stop condition as soon as possible*/
             return spi.sio_cannot_read | spi.sio_can_write; /* do not consume stop character        */
         }
         if (ch) {                                           /* character available?                     */

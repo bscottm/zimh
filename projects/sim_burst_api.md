@@ -19,12 +19,24 @@ the old `sim_interval = 0`:
 - `sim_burst_expire()` ends the burst without moving time, so the next
   check runs what is already due (a stop request, a late check).
 
-All ~30 `sim_interval = 0` sites were mapped to `sim_event_execute_now()`,
-which is the old behavior. **To do:** reclassify the "stop soon" sites
-(`altairz80_sio.c`, SEL32's breakpoint exit, SAGE's trace exit, the linc
-`= 1`) as `sim_burst_expire()` one at a time, each with a test; they were
-never meant to move time. `sim_process_event` always re-arms the burst
-when it finishes, which `sim_burst_expire()` relies on.
+All ~30 `sim_interval = 0` sites were first mapped to
+`sim_event_execute_now()`, which is the old behavior. The "stop soon" sites
+have been reclassified, because they were never meant to move time:
+`altairz80_sio.c` (a stop character) and SEL32's breakpoint exit now call
+`sim_burst_expire()`, and HP2100 and HP3000 already did. `int_handler` in
+`scp.c` (^C, SIGTERM, SIGHUP) now does `sim_burst_set(0)`: it runs in a
+signal handler on POSIX and in the console thread on Windows, so it must not
+take the queue lock that `sim_event_execute_now()` takes, and a plain store
+is all it can do. Time moves to the end of the burst, which is harmless
+since `sim_process_event` returns `SCPE_STOP` before it runs any event
+(`test_interrupt_handler_ends_burst_and_stops`).
+
+What is left are the wait loops and halts (I7000, VAX HALT, the Interdata
+and PDP-1 I/O waits, LGP, the CIS instructions and others), where moving time
+to the next event is the point. `linc_cpu.c` `cpu_do` sets the count to 1 so
+a pause loop checks events each pass; that is a wait loop, so it was left
+alone. The SAGE trace exit no longer exists. `sim_process_event` always
+re-arms the burst when it finishes, which `sim_burst_expire()` relies on.
 
 ## Problem
 

@@ -7962,7 +7962,13 @@ void int_handler (int sig)
 stop_cpu = true;
 if (sig == SIGTERM)
     sigterm_received = true;
-sim_event_execute_now();               /* Minimize when stop_cpu gets noticed */
+/* Minimize when stop_cpu gets noticed. This runs in a signal handler on POSIX
+   and in the console thread on Windows, so it must not take the event queue's
+   lock (a handler that interrupts the simulator while it holds the lock would
+   deadlock). A plain store ends the burst; time moves to the end of the burst,
+   which does no harm because sim_process_event returns SCPE_STOP before it
+   runs any event. */
+sim_burst_set (0);
 }
 
 /* Examine/deposit commands
