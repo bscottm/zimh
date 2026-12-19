@@ -1,0 +1,58 @@
+# Hybrid-core CPU affinity and host-speed sensitivity
+
+Status: open. Found while chasing the `zimh-vax8600` CI failures.
+
+## Problem
+
+The CPU partition code (`sim_cpu_partition_choose()` in
+`src/lib/sim_threads.c`) treats every allowed CPU as equal. It starts its
+search at the process id, so the CPU that runs the instruction loop is
+effectively random. On a hybrid CPU (performance and efficiency cores,
+or SMT siblings, or a busy shared VM vCPU) the cores differ a lot in
+speed.
+
+Measured on a 14-logical-CPU Windows host by restricting the process to
+one CPU and running the VAX 8600 diagnostic script
+(`simulators/VAX/tests/vax-diag_test.ini`), with the same binary:
+
+| CPU        | wall time | instructions executed |
+|------------|-----------|-----------------------|
+| 0, 10      | 13 s      | 485-490M              |
+| 2, 4, 6, 8 | 16 s      | 400-411M              |
+| 12, 13     | 24 s      | 340M                  |
+
+The guest work is the same, but guest time is driven by the real-time
+clock calibration, so phases that wait on clock ticks (boot to the DS
+prompt: about 485 ticks every time) execute more or fewer instructions
+depending on host speed. A fixed instruction budget (`set runlimit 600M
+instructions`) is therefore host dependent, and a fast host exhausted it.
+
+The same effect makes the instruction count of any time-driven guest
+phase, and the calibrated rate itself, vary from run to run.
+
+## Goal
+
+The simulators, and their tests, must run reliably irrespective of the
+core they land on.
+
+## Work items
+
+1. Tests: do not depend on host-speed-dependent instruction counts.
+   - Done for VAX 8600 by raising the limit to 2000M (as the 8200 has).
+   - Audit other `set runlimit ... instructions` uses in `simulators/*/tests`
+     and prefer a time based limit (`set runlimit N seconds`) where the
+     test waits on guest clock ticks.
+2. Affinity: prefer fast cores for the instruction loop.
+   - Windows: `GetSystemCpuSetInformation()` reports `EfficiencyClass`;
+     put the main thread on the highest class, I/O threads on the rest.
+   - Linux: `/sys/devices/system/cpu/cpu*/cpu_capacity` or the cpufreq
+     maximum frequency; avoid SMT siblings of the main CPU for I/O threads.
+   - Where classes cannot be determined keep today's behavior.
+   - Extend `tests/unit/src/lib/test_thread_name.c` (the partition function
+     already takes a callback table, so a speed-class callback fits).
+3. Add an escape hatch such as `ZIMH_NO_CPU_PINNING=1` so CI and users can
+   turn pinning off when diagnosing this class of problem.
+4. Open question: the Ubuntu-only `EVKAA` failure
+   (`Test # 13, Subtest # 04, ICR is incorrect`) is not explained by the
+   run limit. Retest after item 3 exists, with pinning on and off, on the
+   Ubuntu pipeline.
