@@ -7,8 +7,8 @@
 
 #include <stdint.h>
 
-int32_t iccs_rd(void);
-void iccs_wr(int32_t data);
+#include "vax6xx_clk.h"
+
 int32_t rxcs_rd(void);
 void rxcs_wr(int32_t data);
 int32_t rxdb_rd(void);

@@ -17,6 +17,7 @@ set(VAX
     ${VAXD}/vax_cmode.c
     ${VAXD}/vax_mmu.c
     ${VAXD}/vax_stddev.c
+    ${VAXD}/vax_clk.c
     ${VAXD}/vax_sysdev.c
     ${VAXD}/vax_sys.c
     ${VAXD}/vax_syscm.c
@@ -52,7 +53,9 @@ set(VAX420
     ${VAXD}/vax_nar.c
     ${VAXD}/vax4xx_rom_patch.c
     ${VAXD}/vax4xx_stddev.c
+    ${VAXD}/vax4xx_clk.c
     ${VAXD}/vax420_sysdev.c
+    ${VAXD}/vax4xx_tir.c
     ${VAXD}/vax420_syslist.c
     ${VAXD}/vax4xx_dz.c
     ${VAXD}/vax4xx_rd.c
@@ -79,6 +82,7 @@ set(VAX440
     ${VAXD}/vax_nar.c
     ${VAXD}/vax4xx_rom_patch.c
     ${VAXD}/vax4xx_stddev.c
+    ${VAXD}/vax4xx_clk.c
     ${VAXD}/vax440_sysdev.c
     ${VAXD}/vax440_syslist.c
     ${VAXD}/vax4xx_dz.c
@@ -102,6 +106,8 @@ set(VAX630_BASE
     ${VAXD}/vax_syscm.c
     ${VAXD}/vax_watch.c
     ${VAXD}/vax630_stddev.c
+    ${VAXD}/vax6xx_clk.c
+    ${VAXD}/vax_clk.c
     ${VAXD}/vax630_sysdev.c
     ${VAXD}/vax630_io.c
     ${VAXD}/vax630_syslist.c
@@ -165,6 +171,7 @@ add_simulator(infoserver1000
         vax_xs.c
         vax4xx_rz94.c
         vax4nn_stddev.c
+        vax4xx_clk.c
         is1000_sysdev.c
         is1000_syslist.c
     INCLUDES
@@ -209,6 +216,8 @@ add_simulator(microvax1
         vax_sys.c
         vax_syscm.c
         vax610_stddev.c
+        vax6xx_clk.c
+        vax_clk.c
         vax610_sysdev.c
         vax610_io.c
         vax610_syslist.c
@@ -274,6 +283,7 @@ add_simulator(microvax2000
         vax_nar.c
         vax4xx_rom_patch.c
         vax4xx_stddev.c
+        vax4xx_clk.c
         vax410_sysdev.c
         vax410_syslist.c
         vax4xx_dz.c
@@ -750,7 +760,9 @@ add_simulator(vaxstation3100m76
         vax_nar.c
         vax4xx_rom_patch.c
         vax4xx_stddev.c
+        vax4xx_clk.c
         vax43_sysdev.c
+        vax4xx_tir.c
         vax43_syslist.c
         vax4xx_dz.c
         vax4xx_rz80.c

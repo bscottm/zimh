@@ -39,6 +39,7 @@
 #include "vax420_sysdev.h"
 #include "vax420_sysdev_internal.h"
 #include "vax4xx_rom_patch.h"
+#include "vax4xx_tir.h"
 #include "vax_lk.h"
 #include "vax_vs.h"
 #include "vax_xs.h"
@@ -124,8 +125,6 @@ CTAB vax420_cmd[] = {
 
 #define ROM_VEC         0x8                             /* ROM longword for first device vector */
 
-#define TMR_INC         10000                           /* usec/interval */
-
 uint32_t *ddb = NULL;                                   /* 128k disk buffer */
 int32_t conisp, conpc, conpsl;                          /* console reg */
 int32_t ka_hltcod = 0;                                  /* KA420 halt code */
@@ -140,15 +139,10 @@ int32_t buf_sel = 0;                                    /* buffer select */
 int32_t sys_model = 0;                                  /* MicroVAX or VAXstation */
 int32_t int_req[IPL_HLVL] = { 0 };                      /* interrupt requests */
 int32_t int_mask = 0;                                   /* interrupt mask */
-uint32_t tmr_tir = 0;                                   /* curr interval */
-bool tmr_inst = false;                                  /* wait instructions vs usecs */
 
-static t_stat tmr_svc (UNIT *uptr);
 static t_stat sysd_reset (DEVICE *dptr);
 static const char *sysd_description (DEVICE *dptr);
 static void ka_wr (int32_t pa, int32_t val, int32_t lnt);
-static uint32_t tmr_tir_rd (void);
-static void tmr_sched (void);
 
 /* SYSD data structures
 
@@ -157,7 +151,7 @@ static void tmr_sched (void);
    sysd_reg     SYSD register list
 */
 
-UNIT sysd_unit = { UDATA (&tmr_svc, 0, 0) };
+UNIT sysd_unit = { UDATA (&tir_svc, 0, 0) };
 
 REG sysd_reg[] = {
     { HRDATAD (CADR,   CADR,       8, "cache disable register") },
@@ -839,7 +833,7 @@ switch (rg) {
         return ka_pctl;
 
     case 7:                                             /* timer */
-        return (int32_t) u32_make_field (tmr_tir_rd (), 16, 16);
+        return (int32_t) u32_make_field (tir_rd (&sysd_unit), 16, 16);
         }
 
 return 0;
@@ -901,49 +895,6 @@ switch (rg) {
         break;
         }
 return;
-}
-
-static uint32_t tmr_tir_rd (void)
-{
-uint32_t usecs_remaining, cur_tir;
-
-if ((ADDR_IS_ROM(fault_PC)) &&                          /* running from ROM and */
-    (tmr_inst))                                         /* waiting instructions? */
-    usecs_remaining = sim_activate_time (&sysd_unit) - 1;
-else
-    usecs_remaining = (uint32_t)sim_activate_time_usecs (&sysd_unit);
-cur_tir = (~usecs_remaining + 1) & 0xFFFF;
-return cur_tir;
-}
-
-/* Unit service */
-
-static t_stat tmr_svc (UNIT *uptr)
-{
-/* Generic unit service signature.
-   This implementation does not use every parameter. */
-(void) uptr;
-
-tmr_sched ();                                           /* reactivate */
-return SCPE_OK;
-}
-
-/* Timer scheduling */
-
-static void tmr_sched (void)
-{
-uint32_t usecs_sched = tmr_tir ? (~tmr_tir + 1) : 0xFFFF;
-tmr_tir = 0;
-
-if ((ADDR_IS_ROM(fault_PC)) &&                      /* running from ROM and */
-    (usecs_sched < TMR_INC)) {                      /* short delay? */
-    tmr_inst = true;                                /* wait for instructions */
-    sim_activate (&sysd_unit, usecs_sched);
-    }
-else {
-    tmr_inst = false;
-    sim_activate_after (&sysd_unit, usecs_sched);
-    }
 }
 
 /* Machine check */
@@ -1107,7 +1058,7 @@ for (unit = 0; unit < 3; unit++) {                  /* disk mask */
 ka_cfgtst |= (1u << (CFGT_V_DSK + 3));                  /* no unit 3 for now */
 tmr_tir = 0;
 tmr_inst = false;
-tmr_sched ();                                           /* activate */
+tir_sched (&sysd_unit);                                           /* activate */
 
 if (ddb == NULL)
     ddb = (uint32_t *) calloc (D128SIZE >> 2, sizeof (uint32_t));
