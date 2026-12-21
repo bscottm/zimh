@@ -80,6 +80,7 @@
 
 #include "vax_defs.h"
 #include "sim_tmxr.h"
+#include "vax_clk.h"
 
 #define TTICSR_IMP      (CSR_DONE + CSR_IE)             /* terminal input */
 #define TTICSR_RW       (CSR_IE)
@@ -89,16 +90,10 @@
 #define TTIBUF_RBR      0x0400                          /* receive break */
 #define TTOCSR_IMP      (CSR_DONE + CSR_IE)             /* terminal output */
 #define TTOCSR_RW       (CSR_IE)
-#define CLKCSR_IMP      (CSR_IE)                        /* real-time clock */
-#define CLKCSR_RW       (CSR_IE)
-#define CLK_DELAY       5000                            /* 100 Hz */
-#define TMXR_MULT       1                               /* 100 Hz */
 
 int32_t tti_csr = 0;                                    /* control/status */
 uint32_t tti_buftime;                                   /* time input character arrived */
 int32_t tto_csr = 0;                                    /* control/status */
-int32_t clk_csr = 0;                                    /* control/status */
-int32_t clk_tps = 100;                                  /* ticks/second */
 int32_t todr_reg = 0;                                   /* TODR register */
 int32_t todr_blow = 1;                                  /* TODR battery low */
 struct todr_battery_info {
@@ -107,8 +102,6 @@ struct todr_battery_info {
     uint32_t toy_endian_plus2;                          /* 2 -> Big Endian, 3 -> Little Endian, invalid otherwise */
     };
 typedef struct todr_battery_info TOY;
-int32_t tmxr_poll = CLK_DELAY * TMXR_MULT;              /* term mux poll */
-int32_t tmr_poll = CLK_DELAY;                           /* pgm timer poll */
 
 static t_stat tti_svc (UNIT *uptr);
 static t_stat tto_svc (UNIT *uptr);
@@ -266,11 +259,6 @@ DEVICE clk_dev = {
    txdb_wr      output buffer
 */
 
-int32_t iccs_rd (void)
-{
-return (clk_csr & CLKCSR_IMP);
-}
-
 int32_t rxcs_rd (void)
 {
 return (tti_csr & TTICSR_IMP);
@@ -292,16 +280,6 @@ return t;
 int32_t txcs_rd (void)
 {
 return (tto_csr & TTOCSR_IMP);
-}
-
-void iccs_wr (int32_t data)
-{
-if ((data & CSR_IE) == 0)
-    CLR_INT (CLK);
-if (data & CSR_DONE)                                    /* Interrupt Acked? */
-    sim_rtcn_tick_ack (20, TMR_CLK);                    /* Let timers know */
-clk_csr = (clk_csr & ~CLKCSR_RW) | (data & CLKCSR_RW);
-return;
 }
 
 void rxcs_wr (int32_t data)
@@ -481,21 +459,9 @@ return "console terminal output";
 
 static t_stat clk_svc (UNIT *uptr)
 {
-/* Generic unit service signature.
-   This implementation does not use every parameter. */
-(void) uptr;
-
-int32_t t;
-
-if (clk_csr & CSR_IE)
-    SET_INT (CLK);
-t = sim_rtcn_calb (clk_tps, TMR_CLK);                   /* calibrate clock */
-sim_activate_after (&clk_unit, 1000000/clk_tps);        /* reactivate unit */
-tmr_poll = t;                                           /* set tmr poll */
-tmxr_poll = t * TMXR_MULT;                              /* set mux poll */
+vax_clk_tick (uptr);                                     /* tick: int, calibrate, reactivate */
 if (!todr_blow && todr_reg)                             /* if running? */
     todr_reg = todr_reg + 1;                            /* incr TODR */
-aio_set_interrupt_latency(tmr_poll*clk_tps);            /* set interrrupt latency */
 return SCPE_OK;
 }
 
@@ -604,16 +570,10 @@ static t_stat clk_reset (DEVICE *dptr)
    This implementation does not use every parameter. */
 (void) dptr;
 
-int32_t t;
-
 clk_csr = 0;
 CLR_INT (CLK);
-if (!sim_is_running) {                                  /* RESET (not IORESET)? */
-    t = sim_rtcn_init_unit (&clk_unit, clk_unit.wait, TMR_CLK);/* init 100Hz timer */
-    sim_activate_after (&clk_unit, 1000000/clk_tps);    /* activate 100Hz unit */
-    tmr_poll = t;                                       /* set tmr poll */
-    tmxr_poll = t * TMXR_MULT;                          /* set mux poll */
-    }
+if (!sim_is_running)                                    /* RESET (not IORESET)? */
+    vax_clk_start (&clk_unit);                          /* init and activate 100Hz timer */
 if (clk_unit.filebuf == NULL) {                         /* make sure the TODR is initialized */
     clk_unit.filebuf = calloc(1, sizeof(TOY));
     if (clk_unit.filebuf == NULL)

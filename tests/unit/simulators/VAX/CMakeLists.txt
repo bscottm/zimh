@@ -108,6 +108,7 @@ add_unit_test(unit-vax420-sysdev-behavior
     SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/test_vax4xx_sysdev_behavior.c
         ${PROJECT_SOURCE_DIR}/simulators/VAX/vax420_sysdev.c
+        ${PROJECT_SOURCE_DIR}/simulators/VAX/vax4xx_tir.c
     INCLUDES
         ${PROJECT_SOURCE_DIR}/src/runtime
         ${PROJECT_SOURCE_DIR}/simulators/VAX
@@ -138,6 +139,7 @@ add_unit_test(unit-vax43-sysdev-behavior
     SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/test_vax43_sysdev_behavior.c
         ${PROJECT_SOURCE_DIR}/simulators/VAX/vax43_sysdev.c
+        ${PROJECT_SOURCE_DIR}/simulators/VAX/vax4xx_tir.c
     INCLUDES
         ${PROJECT_SOURCE_DIR}/src/runtime
         ${PROJECT_SOURCE_DIR}/simulators/VAX

@@ -63,6 +63,7 @@ static t_stat test_sim_activate_after(UNIT *uptr, uint32_t usecs)
 #define sim_rtcn_init_unit test_sim_rtcn_init_unit
 #define sim_activate_after test_sim_activate_after
 
+#include "vax_clk.c"
 #include "vax6xx_clk.c"
 
 static void reset_clock_state(void)

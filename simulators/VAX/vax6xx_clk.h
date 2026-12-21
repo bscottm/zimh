@@ -8,11 +8,9 @@
 #include <stdint.h>
 
 #include "sim_defs.h"
+#include "vax_clk.h"
 
 extern DEVICE clk_dev;
 
-/* Read and write the interval clock control/status register. */
-int32_t iccs_rd(void);
-void iccs_wr(int32_t data);
 
 #endif /* VAX6XX_CLK_H_ */

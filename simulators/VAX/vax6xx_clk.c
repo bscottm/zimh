@@ -35,16 +35,8 @@
 
 #include "vax_defs.h"
 #include "vax6xx_clk.h"
+#include "vax_clk.h"
 
-#define CLKCSR_IMP (CSR_IE) /* real-time clock */
-#define CLKCSR_RW  (CSR_IE)
-#define CLK_DELAY  5000 /* 100 Hz */
-#define TMXR_MULT  1    /* 100 Hz */
-
-static int32_t clk_csr = 0;                /* control/status */
-int32_t clk_tps = 100;                     /* ticks/second */
-int32_t tmxr_poll = CLK_DELAY * TMXR_MULT; /* term mux poll */
-int32_t tmr_poll = CLK_DELAY;              /* pgm timer poll */
 
 static t_stat clk_svc(UNIT *uptr);
 static t_stat clk_reset(DEVICE *dptr);
@@ -85,43 +77,11 @@ DEVICE clk_dev = {
     &clk_description
 };
 
-/* Clock MxPR routines
-
-   iccs_rd/wr   interval timer
-*/
-
-int32_t iccs_rd(void)
-{
-    return (clk_csr & CLKCSR_IMP);
-}
-
-void iccs_wr(int32_t data)
-{
-    if ((data & CSR_IE) == 0)
-        CLR_INT(CLK);
-    if (data & CSR_DONE)                 /* Interrupt Acked? */
-        sim_rtcn_tick_ack(20, TMR_CLK);  /* Let timers know */
-    clk_csr = (clk_csr & ~CLKCSR_RW) | (data & CLKCSR_RW);
-    return;
-}
-
-/* Clock routines
-
-   clk_svc      process event (clock tick)
-   clk_reset    process reset
-*/
+/* Clock service: one 100 Hz tick (see vax_clk.c) */
 
 static t_stat clk_svc(UNIT *uptr)
 {
-    int32_t t;
-
-    if (clk_csr & CSR_IE)
-        SET_INT(CLK);
-    t = sim_rtcn_calb(clk_tps, TMR_CLK);         /* calibrate clock */
-    sim_activate_after(uptr, 1000000 / clk_tps); /* reactivate unit */
-    tmr_poll = t;                                /* set tmr poll */
-    tmxr_poll = t * TMXR_MULT;                   /* set mux poll */
-    aio_set_interrupt_latency(tmr_poll * clk_tps); /* set interrrupt latency */
+    vax_clk_tick(uptr);
     return SCPE_OK;
 }
 
@@ -133,14 +93,9 @@ static t_stat clk_reset(DEVICE *dptr)
        This implementation does not use every parameter. */
     (void)dptr;
 
-    int32_t t;
-
     clk_csr = 0;
     CLR_INT(CLK);
-    t = sim_rtcn_init_unit(&clk_unit, clk_unit.wait, TMR_CLK); /* init 100Hz timer */
-    sim_activate_after(&clk_unit, 1000000 / clk_tps);          /* activate 100Hz unit */
-    tmr_poll = t;                                              /* set tmr poll */
-    tmxr_poll = t * TMXR_MULT;                                 /* set mux poll */
+    vax_clk_start(&clk_unit);
     return SCPE_OK;
 }
 

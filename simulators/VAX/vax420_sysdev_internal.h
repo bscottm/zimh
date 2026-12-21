@@ -9,11 +9,10 @@
 #include <stdint.h>
 
 #include "sim_defs.h"
+#include "vax4xx_tir.h"
 
 extern uint32_t *ddb;
 extern int32_t int_mask;
-extern bool tmr_inst;
-extern uint32_t tmr_tir;
 extern UNIT sysd_unit;
 
 #endif /* VAX420_SYSDEV_INTERNAL_H_ */

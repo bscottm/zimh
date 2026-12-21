@@ -24,21 +24,26 @@ now lives in `vax4xx_clk.{c,h}` with `test_vax4xx_clk.c`. The same was
 done for `vax610_stddev.c` and `vax630_stddev.c` (`vax6xx_clk.{c,h}`,
 `test_vax6xx_clk.c`).
 
-Measured by comparing the clock-related lines of each file:
+Done: `vax_stddev.c` (MicroVAX 3900 family) now shares the ICCS and tick code
+with the 610/630 through `vax_clk.{c,h}`; `vax6xx_clk.c` keeps only the
+MicroVAX I/II device and `vax_stddev.c` keeps its TODR, TOY file and
+attach/detach/help. `test_vax6xx_clk.c` includes `vax_clk.c`, so the core
+is covered by the existing test.
 
-| Files                                 | Clock code               |
-|---------------------------------------|--------------------------|
-| `vax_stddev.c`                        | similar, plus TODR attach/detach/help |
+Done: the 16-bit interval timer (`tmr_tir`, `tmr_inst`, read, schedule and
+service) was identical in `vax420_sysdev.c` and `vax43_sysdev.c`; it now
+lives in `vax4xx_tir.{c,h}` and is exercised by the existing 420 and 43
+sysdev behavior tests. `vax410_sysdev.c` has no such timer and
+`vax440_sysdev.c` only fakes TIR with a counter, so neither can share it.
+The 440 could adopt `vax4xx_tir` if a real timer is ever wanted there.
 
-The 4nn/4xx pair sets `tmr_int` directly; the 610/630/`vax_stddev.c` group
-uses `SET_INT(CLK)`/`CLR_INT(CLK)`. A shared `vax_clk.{c,h}` could take the
-interrupt hooks as small macros or callbacks.
+The 4nn/4xx pair sets `tmr_int` directly while the others use
+`SET_INT(CLK)`/`CLR_INT(CLK)`, so they stay separate cores.
 
-Beyond the clock, `vax4nn_stddev.c` and `vax4xx_stddev.c` are largely
-duplicates as whole files, as are parts of `vax410/420/43/440_sysdev.c`
-(each has its own `tmr_svc`/`tmr_sched` and `sysd_unit`). These deserve the
-same treatment, one family at a time, each with a unit test like
-`test_vax_icr.c` that includes the shared source with scripted time sources.
+Remaining: `vax4nn_stddev.c` and `vax4xx_stddev.c` are largely duplicates as
+whole files (left separate for now, there may be a reason). Each family
+should get the same treatment, one at a time, with a unit test that
+includes the shared source with scripted time sources.
 
 ## Constraints
 
