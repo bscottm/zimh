@@ -162,26 +162,24 @@ add_unit_test(unit-vax820-boot
     FEATURE_FULL64
 )
 
-# DISABLED: Test crashes on Windows/MSVC due to uninitialized DEVICE/UNIT structures.
-# See test_vax820_stddev_timer.c.NOTES.md for detailed investigation.
-# TODO: Fix device initialization or refactor test architecture.
-if(FALSE)
-add_unit_test(unit-vax820-stddev-timer
-    LABEL unit
-    SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_vax820_stddev_timer.c
-    INCLUDES
-        ${PROJECT_SOURCE_DIR}/src/runtime
-        ${PROJECT_SOURCE_DIR}/simulators/VAX
-        ${PROJECT_SOURCE_DIR}/simulators/PDP11
-    DEFINES
-        SIM_ASYNCH_IO
-        VM_VAX
-        VAX_820
-    FEATURE_FULL64
-    USES_AIO
-)
-endif()
+# The shared VAX interval timer (ICCS/ICR/NICR) used by the 11/730, 11/750,
+# 11/780, 8200 and 8600. The 8200 differs in its interrupt request mask.
+foreach(_icr_variant VAX_780 VAX_820)
+    string(TOLOWER "${_icr_variant}" _icr_suffix)
+    add_unit_test(unit-vax-icr-${_icr_suffix}
+        LABEL unit
+        SOURCES
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_vax_icr.c
+        INCLUDES
+            ${PROJECT_SOURCE_DIR}/src/runtime
+            ${PROJECT_SOURCE_DIR}/simulators/VAX
+            ${PROJECT_SOURCE_DIR}/simulators/PDP11
+        DEFINES
+            VM_VAX
+            ${_icr_variant}
+        FEATURE_FULL64
+    )
+endforeach()
 
 add_unit_test(unit-vax-kdb50
     LABEL unit
