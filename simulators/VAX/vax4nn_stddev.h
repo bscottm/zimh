@@ -8,16 +8,9 @@
 
 #include <stdint.h>
 
-extern int32_t tmr_int;
-extern uint32_t *rom;
+#include "vax4xx_clk.h"
 
-/*
- * Read and write the KA4nn interval clock control/status register.  The
- * legacy VAX I/O interface pattern uses signed int32_t parameters and return
- * values, but the register contents are guest-visible bit patterns.
- */
-int32_t iccs_rd(void);
-void iccs_wr(int32_t data);
+extern uint32_t *rom;
 
 /*
  * Read and write the KA4nn non-volatile RAM address space.  The address and

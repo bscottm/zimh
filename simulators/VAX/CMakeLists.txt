@@ -52,6 +52,7 @@ set(VAX420
     ${VAXD}/vax_nar.c
     ${VAXD}/vax4xx_rom_patch.c
     ${VAXD}/vax4xx_stddev.c
+    ${VAXD}/vax4xx_clk.c
     ${VAXD}/vax420_sysdev.c
     ${VAXD}/vax420_syslist.c
     ${VAXD}/vax4xx_dz.c
@@ -79,6 +80,7 @@ set(VAX440
     ${VAXD}/vax_nar.c
     ${VAXD}/vax4xx_rom_patch.c
     ${VAXD}/vax4xx_stddev.c
+    ${VAXD}/vax4xx_clk.c
     ${VAXD}/vax440_sysdev.c
     ${VAXD}/vax440_syslist.c
     ${VAXD}/vax4xx_dz.c
@@ -165,6 +167,7 @@ add_simulator(infoserver1000
         vax_xs.c
         vax4xx_rz94.c
         vax4nn_stddev.c
+        vax4xx_clk.c
         is1000_sysdev.c
         is1000_syslist.c
     INCLUDES
@@ -274,6 +277,7 @@ add_simulator(microvax2000
         vax_nar.c
         vax4xx_rom_patch.c
         vax4xx_stddev.c
+        vax4xx_clk.c
         vax410_sysdev.c
         vax410_syslist.c
         vax4xx_dz.c
@@ -750,6 +754,7 @@ add_simulator(vaxstation3100m76
         vax_nar.c
         vax4xx_rom_patch.c
         vax4xx_stddev.c
+        vax4xx_clk.c
         vax43_sysdev.c
         vax43_syslist.c
         vax4xx_dz.c

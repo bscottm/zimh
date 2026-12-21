@@ -58,6 +58,21 @@ add_unit_test(unit-vax4xx-stddev-behavior
     FEATURE_FULL64
 )
 
+# The 100 Hz clock shared by the KA4nn and KA4xx families.
+add_unit_test(unit-vax4xx-clk
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_vax4xx_clk.c
+    INCLUDES
+        ${PROJECT_SOURCE_DIR}/src/runtime
+        ${PROJECT_SOURCE_DIR}/simulators/VAX
+    DEFINES
+        VM_VAX
+        VAX_440
+        VAX_48
+    FEATURE_FULL64
+)
+
 add_unit_test(unit-vax410-sysdev-behavior
     LABEL unit
     SOURCES

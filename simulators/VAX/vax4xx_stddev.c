@@ -27,7 +27,7 @@
    rom          bootstrap ROM (no registers)
    nvr          non-volatile ROM (no registers)
    or           option ROMs (no registers)
-   clk          100Hz and TODR clock
+   clk          100Hz clock (vax4xx_clk.c)
 */
 
 #include <stddef.h>
@@ -42,18 +42,9 @@
 #define UNIT_V_NODELAY  (UNIT_V_UF + 0)                 /* ROM access equal to RAM access */
 #define UNIT_NODELAY    (1u << UNIT_V_NODELAY)
 
-#define CLKCSR_IMP      (CSR_IE)                        /* real-time clock */
-#define CLKCSR_RW       (CSR_IE)
-#define CLK_DELAY       5000                            /* 100 Hz */
-#define TMXR_MULT       1                               /* 100 Hz */
 
 uint32_t *rom = NULL;                                   /* boot ROM */
 uint32_t *nvr = NULL;                                   /* non-volatile mem */
-int32_t clk_csr = 0;                                    /* control/status */
-int32_t clk_tps = 100;                                  /* ticks/second */
-int32_t tmr_int = 0;                                    /* interrupt */
-int32_t tmxr_poll = CLK_DELAY * TMXR_MULT;              /* term mux poll */
-int32_t tmr_poll = CLK_DELAY;                           /* pgm timer poll */
 
 static t_stat rom_ex (t_value *vptr, t_addr exta, UNIT *uptr, int32_t sw);
 static t_stat rom_dep (t_value val, t_addr exta, UNIT *uptr, int32_t sw);
@@ -70,9 +61,6 @@ static const char *nvr_description (DEVICE *dptr);
 static t_stat or_reset (DEVICE *dptr);
 static t_stat or_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
 static const char *or_description (DEVICE *dptr);
-static t_stat clk_svc (UNIT *uptr);
-static t_stat clk_reset (DEVICE *dptr);
-static const char *clk_description (DEVICE *dptr);
 
 /* ROM data structures
 
@@ -152,39 +140,6 @@ DEVICE or_dev = {
     NULL, NULL, NULL,
     NULL, 0, 0, NULL, NULL, NULL, &or_help, NULL, NULL,
     &or_description
-    };
-
-/* CLK data structures
-
-   clk_dev      CLK device descriptor
-   clk_unit     CLK unit descriptor
-   clk_reg      CLK register list
-*/
-
-UNIT clk_unit = { UDATA (&clk_svc, UNIT_IDLE, 0), CLK_DELAY };
-
-REG clk_reg[] = {
-    { HRDATAD (CSR,          clk_csr,        16, "control/status register") },
-    { FLDATAD (INT,          tmr_int,         0, "interrupt request") },
-    { FLDATAD (IE,           clk_csr,  CSR_V_IE, "interrupt enable flag (CSR<6>)") },
-    { DRDATAD (TIME,   clk_unit.wait,        24, "initial poll interval"), REG_NZ + PV_LEFT },
-    { DRDATAD (POLL,        tmr_poll,        24, "calibrated poll interval"), REG_NZ + PV_LEFT + REG_HRO },
-    { DRDATAD (TPS,          clk_tps,         8, "ticks per second (100)"), REG_NZ + PV_LEFT },
-#if defined (SIM_ASYNCH_IO)
-    { DRDATAD (ASYNCH,            sim_asynch_enabled,         1, "asynch I/O enabled flag"), PV_LEFT },
-    { DRDATAD (LATENCY,           sim_asynch_latency,        32, "desired asynch interrupt latency"), PV_LEFT },
-    { DRDATAD (INST_LATENCY, sim_asynch_inst_latency,        32, "calibrated instruction latency"), PV_LEFT },
-#endif
-    { NULL }
-    };
-
-DEVICE clk_dev = {
-    "CLK", &clk_unit, clk_reg, NULL,
-    1, 0, 0, 0, 0, 0,
-    NULL, NULL, &clk_reset,
-    NULL, NULL, NULL,
-    NULL, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL,
-    &clk_description
     };
 
 /* ROM: read only memory - stored in a buffered file
@@ -594,75 +549,6 @@ static const char *or_description (DEVICE *dptr)
 (void) dptr;
 
 return "option ROMs";
-}
-
-/* Clock MxPR routines
-
-   iccs_rd/wr   interval timer
-*/
-
-int32_t iccs_rd (void)
-{
-return (clk_csr & CLKCSR_IMP);
-}
-
-void iccs_wr (int32_t data)
-{
-if ((data & CSR_IE) == 0)
-    tmr_int = 0;
-if (data & CSR_DONE)
-    sim_rtcn_tick_ack (20, TMR_CLK);
-clk_csr = (clk_csr & ~CLKCSR_RW) | (data & CLKCSR_RW);
-return;
-}
-
-/* Clock routines
-
-   clk_svc          process event (clock tick)
-   clk_reset        process reset
-   clk_description  return device description
-*/
-
-static t_stat clk_svc (UNIT *uptr)
-{
-int32_t t;
-
-if (clk_csr & CSR_IE)
-    tmr_int = 1;
-t = sim_rtcn_calb (clk_tps, TMR_CLK);                   /* calibrate clock */
-sim_activate_after (uptr, 1000000/clk_tps);             /* reactivate unit */
-tmr_poll = t;                                           /* set tmr poll */
-tmxr_poll = t * TMXR_MULT;                              /* set mux poll */
-aio_set_interrupt_latency(tmr_poll*clk_tps);            /* set interrrupt latency */
-return SCPE_OK;
-}
-
-/* Reset routine */
-
-static t_stat clk_reset (DEVICE *dptr)
-{
-/* Generic device reset signature.
-   This implementation does not use every parameter. */
-(void) dptr;
-
-int32_t t;
-
-clk_csr = 0;
-tmr_int = 0;
-t = sim_rtcn_init_unit (&clk_unit, clk_unit.wait, TMR_CLK);/* init 100Hz timer */
-sim_activate_after (&clk_unit, 1000000/clk_tps);        /* activate 100Hz unit */
-tmr_poll = t;                                           /* set tmr poll */
-tmxr_poll = t * TMXR_MULT;                              /* set mux poll */
-return SCPE_OK;
-}
-
-static const char *clk_description (DEVICE *dptr)
-{
-/* Generic device description signature.
-   This implementation does not use every parameter. */
-(void) dptr;
-
-return "100hz clock tick";
 }
 
 /* Dummy I/O space functions */
