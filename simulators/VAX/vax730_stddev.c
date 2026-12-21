@@ -91,30 +91,6 @@
 
 /* Clock definitions */
 
-#define TMR_CSR_ERR     0x80000000                      /* error W1C */
-#define TMR_CSR_DON     0x00000080                      /* done W1C */
-#define TMR_CSR_IE      0x00000040                      /* int enb RW */
-#define TMR_CSR_SGL     0x00000020                      /* single WO */
-#define TMR_CSR_XFR     0x00000010                      /* xfer WO */
-#define TMR_CSR_RUN     0x00000001                      /* run RW */
-#define TMR_CSR_RD      (TMR_CSR_W1C | TMR_CSR_WR)
-#define TMR_CSR_W1C     (TMR_CSR_ERR | TMR_CSR_DON)
-#define TMR_CSR_WR      (TMR_CSR_IE | TMR_CSR_RUN)
-#define TMR_INC         10000                           /* usec/interval */
-#define CLK_DELAY       5000                            /* 100 Hz */
-#define TMXR_MULT       1                               /* 100 Hz */
-
-static BITFIELD tmr_iccs_bits [] = {
-    BIT(RUN),                                   /* Run */
-    BITNCF(3),                                  /* unused */
-    BIT(XFR),                                   /* Transfer */
-    BIT(SGL),                                   /* Single */
-    BIT(IE),                                    /* Interrupt Enable */
-    BIT(DON),                                   /* Done */
-    BITNCF(23),                                 /* unused */
-    BIT(ERR),                                   /* Error */
-    ENDBITS
-    };
 
 /* TU58 definitions */
 
@@ -179,11 +155,6 @@ int32_t tto_int = 0;                                    /* interrupt */
 int32_t csi_int = 0;                                    /* interrupt */
 int32_t cso_int = 0;                                    /* interrupt */
 
-static int32_t tmr_iccs = 0;                            /* interval timer csr */
-static uint32_t tmr_icr = 0;                            /* curr interval */
-static uint32_t tmr_nicr = 0;                           /* next interval */
-static uint32_t tmr_inc = 0;                            /* timer increment */
-int32_t tmr_int = 0;                                    /* interrupt */
 int32_t clk_tps = 100;                                  /* ticks/second */
 int32_t tmxr_poll = CLK_DELAY * TMXR_MULT;              /* term mux poll */
 int32_t tmr_poll = CLK_DELAY;                           /* pgm timer poll */
@@ -198,7 +169,6 @@ static int32_t td_regval;                               /* temp location used in
 
 static t_stat tti_svc (UNIT *uptr);
 static t_stat tto_svc (UNIT *uptr);
-static t_stat tmr_svc (UNIT *uptr);
 static t_stat clk_svc (UNIT *uptr);
 static t_stat tti_reset (DEVICE *dptr);
 static t_stat tto_reset (DEVICE *dptr);
@@ -206,16 +176,13 @@ static t_stat clk_reset (DEVICE *dptr);
 static const char *tti_description (DEVICE *dptr);
 static const char *tto_description (DEVICE *dptr);
 static const char *clk_description (DEVICE *dptr);
-static const char *tmr_description (DEVICE *dptr);
 static const char *td_description (DEVICE *dptr);
 static t_stat tti_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
 static t_stat tto_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
 static t_stat clk_help (FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, const char *cptr);
 static t_stat clk_attach (UNIT *uptr, const char *cptr);
 static t_stat clk_detach (UNIT *uptr);
-static t_stat tmr_reset (DEVICE *dptr);
 static t_stat td_reset (DEVICE *dptr);
-static void tmr_sched (uint32_t incr);
 static t_stat todr_resync (void);
 static t_stat txdb_misc_wr (int32_t data);
 
@@ -319,41 +286,6 @@ DEVICE clk_dev = {
     NULL, &clk_attach, &clk_detach,
     NULL, DEV_DEBUG, 0, todr_deb, NULL, NULL, &clk_help, NULL, NULL,
     &clk_description
-    };
-
-static UNIT tmr_unit = { UDATA (&tmr_svc, 0, 0) };              /* timer */
-
-static REG tmr_reg[] = {
-    { HRDATAD (ICCS,          tmr_iccs, 32, "interval timer control and status") },
-    { HRDATAD (ICR,            tmr_icr, 32, "interval count register") },
-    { HRDATAD (NICR,          tmr_nicr, 32, "next interval count register") },
-    { FLDATAD (INT,            tmr_int,  0, "interrupt request") },
-    { DRDATAD (TPS,            clk_tps,  8, "ticks per second (100)"), REG_NZ + PV_LEFT },
-    { HRDATA  (INCR,           tmr_inc, 32), REG_HIDDEN },
-    { NULL }
-    };
-
-#define TMR_DB_REG      0x01    /* Register Access */
-#define TMR_DB_TICK     0x02    /* Ticks */
-#define TMR_DB_SCHED    0x04    /* Scheduling */
-#define TMR_DB_INT      0x08    /* Interrupts */
-
-static DEBTAB tmr_deb[] = {
-    { "REG",   TMR_DB_REG,      "Register Access"},
-    { "TICK",  TMR_DB_TICK,     "Ticks"},
-    { "SCHED", TMR_DB_SCHED,    "Scheduling"},
-    { "INT",   TMR_DB_INT,      "Interrupts"},
-    { NULL, 0 }
-    };
-
-DEVICE tmr_dev = {
-    "TMR", &tmr_unit, tmr_reg, NULL,
-    1, 0, 0, 0, 0, 0,
-    NULL, NULL, &tmr_reset,
-    NULL, NULL, NULL,
-    NULL, DEV_DEBUG, 0,
-    tmr_deb, NULL, NULL, NULL, NULL, NULL,
-    &tmr_description
     };
 
 /* TU58 data structures
@@ -674,140 +606,6 @@ static const char *tto_description (DEVICE *dptr)
 return "console terminal output";
 }
 
-/* Programmable timer
-
-   The architected VAX timer, which increments at 1Mhz, cannot be
-   accurately simulated due to the overhead that would be required
-   for 1M clock events per second.  Instead 1Mhz intervals are
-   derived from the calibrated instruction execution rate.
-
-   If the interval register is read, then its value between events
-   is interpolated relative to the elapsed instruction count.
-*/
-
-int32_t iccs_rd (void)
-{
-sim_debug_bits_hdr (TMR_DB_REG, &tmr_dev, "iccs_rd()", tmr_iccs_bits, tmr_iccs, tmr_iccs, true);
-return tmr_iccs & TMR_CSR_RD;
-}
-
-void iccs_wr (int32_t val)
-{
-sim_debug_bits_hdr (TMR_DB_REG, &tmr_dev, "iccs_wr()", tmr_iccs_bits, tmr_iccs, val, true);
-if ((val & TMR_CSR_RUN) == 0) {                         /* clearing run? */
-    if (tmr_iccs & TMR_CSR_RUN) {                       /* run 1 -> 0? */
-        tmr_icr = icr_rd ();                            /* update icr */
-        sim_debug (TMR_DB_REG, &tmr_dev, "iccs_wr() - stopped clock with remaining ICR=0x%08X\n", tmr_icr);
-        }
-    sim_cancel (&tmr_unit);                             /* cancel timer */
-    }
-if ((tmr_iccs & CSR_DONE) && (val & CSR_DONE) &&        /* Interrupt Acked? */
-    (10000 == (tmr_nicr ? (~tmr_nicr + 1) : 0xFFFFFFFF)))/* of 10ms tick */
-    sim_rtcn_tick_ack (20, TMR_CLK);                    /* Let timers know */
-tmr_iccs = tmr_iccs & ~(val & TMR_CSR_W1C);             /* W1C csr */
-tmr_iccs = (tmr_iccs & ~TMR_CSR_WR) |                   /* new r/w */
-    (val & TMR_CSR_WR);
-if (val & TMR_CSR_XFR)                                  /* xfr set? */
-    tmr_icr = tmr_nicr;
-if (val & TMR_CSR_RUN)  {                               /* run? */
-    if (val & TMR_CSR_XFR)                              /* new tir? */
-        sim_cancel (&tmr_unit);                         /* stop prev */
-    if (!sim_is_active (&tmr_unit))                     /* not running? */
-        tmr_sched (tmr_icr);                            /* activate */
-    }
-else {
-    if (val & TMR_CSR_XFR)                              /* xfr set? */
-        tmr_icr = tmr_nicr;
-    if (val & TMR_CSR_SGL) {                            /* single step? */
-        tmr_icr = tmr_icr + 1;                          /* incr tmr */
-        if (tmr_icr == 0) {                             /* if ovflo, */
-            if (tmr_iccs & TMR_CSR_DON)                 /* done? set err */
-                tmr_iccs = tmr_iccs | TMR_CSR_ERR;
-            else
-                tmr_iccs = tmr_iccs | TMR_CSR_DON;      /* set done */
-            if (tmr_iccs & TMR_CSR_IE) {                /* ie? */
-                tmr_int = 1;                            /* set int req */
-                sim_debug (TMR_DB_INT, &tmr_dev, "tmr_incr() - INT=1\n");
-                }
-            tmr_icr = tmr_nicr;                         /* reload tir */
-            }
-        }
-    }
-if ((tmr_iccs & (TMR_CSR_DON | TMR_CSR_IE)) !=          /* update int */
-    (TMR_CSR_DON | TMR_CSR_IE)) {
-    if (tmr_int) {
-        tmr_int = 0;
-        sim_debug (TMR_DB_INT, &tmr_dev, "iccs_wr() - INT=0\n");
-        }
-    }
-}
-
-int32_t icr_rd (void)
-{
-int32_t result;
-
-if (tmr_iccs & TMR_CSR_RUN) {                           /* running? */
-    uint32_t usecs_remaining = (uint32_t)sim_activate_time_usecs (&tmr_unit);
-
-    result = (int32_t)(~usecs_remaining + 1);
-    }
-else
-    result = (int32_t)tmr_icr;
-sim_debug (TMR_DB_REG, &tmr_dev, "icr_rd() = 0x%08X%s\n", result, (tmr_iccs & TMR_CSR_RUN) ? " - interpolated" : "");
-return result;
-}
-
-int32_t nicr_rd (void)
-{
-sim_debug (TMR_DB_REG, &tmr_dev, "nicr_rd() = 0x%08X\n", tmr_nicr);
-return tmr_nicr;
-}
-
-void nicr_wr (int32_t val)
-{
-sim_debug (TMR_DB_REG, &tmr_dev, "nicr_wr(0x%08X)\n", val);
-tmr_nicr = val;
-}
-
-/* Interval timer unit service */
-
-static t_stat tmr_svc (UNIT *uptr)
-{
-/* Generic service routine signature.
-   This implementation does not use every parameter. */
-(void) uptr;
-
-sim_debug (TMR_DB_TICK, &tmr_dev, "tmr_svc()\n");
-tmxr_poll = tmr_poll * TMXR_MULT;                   /* set mux poll */
-if (tmr_iccs & TMR_CSR_DON)                         /* done? set err */
-    tmr_iccs = tmr_iccs | TMR_CSR_ERR;
-else
-    tmr_iccs = tmr_iccs | TMR_CSR_DON;              /* set done */
-if (tmr_iccs & TMR_CSR_RUN)                         /* run? */
-    tmr_sched (tmr_nicr);                           /* reactivate */
-if (tmr_iccs & TMR_CSR_IE) {                        /* ie? set int req */
-    tmr_int = 1;
-    sim_debug (TMR_DB_INT, &tmr_dev, "tmr_svc() - INT=1\n");
-    }
-else
-    tmr_int = 0;
-aio_set_interrupt_latency(tmr_poll*clk_tps);        /* set interrrupt latency */
-return SCPE_OK;
-}
-
-/* Timer scheduling */
-
-static void tmr_sched (uint32_t nicr)
-{
-uint32_t usecs = (nicr) ? (~nicr + 1) : 0xFFFFFFFF;
-
-sim_debug (TMR_DB_SCHED, &tmr_dev, "tmr_sched(nicr=0x%08X-usecs=0x%08X) - tps=%d\n", nicr, usecs, clk_tps);
-if (usecs == 10000)
-    sim_clock_coschedule_tmr (&tmr_unit, TMR_CLK, 1);
-else
-    sim_activate_after (&tmr_unit, usecs);
-}
-
 /* 100Hz TODR reset */
 
 static t_stat clk_reset (DEVICE *dptr)
@@ -943,30 +741,6 @@ r = detach_unit (uptr);
 if ((uptr->flags & UNIT_ATT) == 0)
     uptr->flags = uptr->flags & ~(UNIT_ATTABLE | UNIT_BUFABLE);
 return r;
-}
-
-/* Interval timer reset */
-
-static t_stat tmr_reset (DEVICE *dptr)
-{
-/* Generic device reset signature.
-   This implementation does not use every parameter. */
-(void) dptr;
-
-tmr_iccs = 0;
-tmr_nicr = 0;
-tmr_int = 0;
-sim_cancel (&tmr_unit);                                 /* cancel timer */
-return SCPE_OK;
-}
-
-static const char *tmr_description (DEVICE *dptr)
-{
-/* Generic device description signature.
-   This implementation does not use every parameter. */
-(void) dptr;
-
-return "interval timer";
 }
 
 /* TODR routines */

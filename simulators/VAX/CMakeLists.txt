@@ -430,6 +430,7 @@ add_simulator(vax730
         vax_mmu.c
         vax_sys.c
         vax_syscm.c
+        vax_icr.c
         vax730_stddev.c
         vax730_sys.c
         vax730_mem.c
@@ -479,6 +480,7 @@ add_simulator(vax750
         vax_mmu.c
         vax_sys.c
         vax_syscm.c
+        vax_icr.c
         vax750_stddev.c
         vax750_cmi.c
         vax750_mem.c
@@ -530,6 +532,7 @@ add_simulator(vax780
         vax_mmu.c
         vax_sys.c
         vax_syscm.c
+        vax_icr.c
         vax780_stddev.c
         vax780_sbi.c
         vax780_mem.c
@@ -603,6 +606,7 @@ add_simulator(vax8200
         vax_sys.c
         vax_syscm.c
         vax_watch.c
+        vax_icr.c
         vax820_stddev.c
         vax820_bi.c
         vax_kdb50.c
@@ -654,6 +658,7 @@ add_simulator(vax8600
         vax_mmu.c
         vax_sys.c
         vax_syscm.c
+        vax_icr.c
         vax860_stddev.c
         vax860_sbia.c
         vax860_abus.c

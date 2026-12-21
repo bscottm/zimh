@@ -7,18 +7,14 @@
 
 #include <stdint.h>
 
+#include "vax_icr.h"
+
 #include "sim_defs.h"
 
-extern int32_t tmr_int;
 extern int32_t tti_int;
 extern int32_t tto_int;
 extern UNIT fl_unit;
 
-int32_t iccs_rd(void);
-void iccs_wr(int32_t data);
-int32_t icr_rd(void);
-int32_t nicr_rd(void);
-void nicr_wr(int32_t data);
 int32_t rxcs_rd(void);
 void rxcs_wr(int32_t data);
 int32_t rxdb_rd(void);
