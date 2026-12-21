@@ -73,6 +73,21 @@ add_unit_test(unit-vax4xx-clk
     FEATURE_FULL64
 )
 
+# The 100 Hz clock shared by the KA610 and KA630 simulators.
+add_unit_test(unit-vax6xx-clk
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_vax6xx_clk.c
+    INCLUDES
+        ${PROJECT_SOURCE_DIR}/src/runtime
+        ${PROJECT_SOURCE_DIR}/simulators/VAX
+        ${PROJECT_SOURCE_DIR}/simulators/PDP11
+    DEFINES
+        VM_VAX
+        VAX_630
+    FEATURE_FULL64
+)
+
 add_unit_test(unit-vax410-sysdev-behavior
     LABEL unit
     SOURCES

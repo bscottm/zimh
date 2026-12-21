@@ -104,6 +104,7 @@ set(VAX630_BASE
     ${VAXD}/vax_syscm.c
     ${VAXD}/vax_watch.c
     ${VAXD}/vax630_stddev.c
+    ${VAXD}/vax6xx_clk.c
     ${VAXD}/vax630_sysdev.c
     ${VAXD}/vax630_io.c
     ${VAXD}/vax630_syslist.c
@@ -212,6 +213,7 @@ add_simulator(microvax1
         vax_sys.c
         vax_syscm.c
         vax610_stddev.c
+        vax6xx_clk.c
         vax610_sysdev.c
         vax610_io.c
         vax610_syslist.c

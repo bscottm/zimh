@@ -20,13 +20,14 @@ suite for them turns up, revisit.
 ## Duplicate clock code still to consolidate
 
 Done: `vax4nn_stddev.c` and `vax4xx_stddev.c` had identical clock code; it
-now lives in `vax4xx_clk.{c,h}` with `test_vax4xx_clk.c`.
+now lives in `vax4xx_clk.{c,h}` with `test_vax4xx_clk.c`. The same was
+done for `vax610_stddev.c` and `vax630_stddev.c` (`vax6xx_clk.{c,h}`,
+`test_vax6xx_clk.c`).
 
 Measured by comparing the clock-related lines of each file:
 
 | Files                                 | Clock code               |
 |---------------------------------------|--------------------------|
-| `vax610_stddev.c`, `vax630_stddev.c`  | 2 lines differ           |
 | `vax_stddev.c`                        | similar, plus TODR attach/detach/help |
 
 The 4nn/4xx pair sets `tmr_int` directly; the 610/630/`vax_stddev.c` group
