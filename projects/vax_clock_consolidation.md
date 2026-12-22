@@ -20,14 +20,14 @@ suite for them turns up, revisit.
 ## Duplicate clock code still to consolidate
 
 Done: `vax4nn_stddev.c` and `vax4xx_stddev.c` had identical clock code; it
-now lives in `vax4xx_clk.{c,h}` with `test_vax4xx_clk.c`. The same was
+now lives in `vax4xx_clk.{c,h}` with tests in `test_vax4xx_stddev_behavior.c`. The same was
 done for `vax610_stddev.c` and `vax630_stddev.c` (`vax6xx_clk.{c,h}`,
-`test_vax6xx_clk.c`).
+`test_vax_rom_byte_write_behavior.c`).
 
 Done: `vax_stddev.c` (MicroVAX 3900 family) now shares the ICCS and tick code
 with the 610/630 through `vax_clk.{c,h}`; `vax6xx_clk.c` keeps only the
 MicroVAX I/II device and `vax_stddev.c` keeps its TODR, TOY file and
-attach/detach/help. `test_vax6xx_clk.c` includes `vax_clk.c`, so the core
+attach/detach/help. that test includes `vax_clk.c`, so the core
 is covered by the existing test.
 
 Done: the 16-bit interval timer (`tmr_tir`, `tmr_inst`, read, schedule and
