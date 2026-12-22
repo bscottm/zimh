@@ -94,9 +94,7 @@
 
 #include "b5500_defs.h"
 #include "sim_timer.h"
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_MSIZE    (UNIT_V_UF + 0)
 #define UNIT_MSIZE      (7 << UNIT_V_MSIZE)

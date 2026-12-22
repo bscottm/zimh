@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "sim_defs.h"
+#include "simevents/sim_burst.h"
 
 /* Event queue package
 

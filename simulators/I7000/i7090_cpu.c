@@ -157,10 +157,7 @@
 
 #include "i7090_defs.h"
 #include "sim_timer.h"
-#include <inttypes.h>
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_burst.h"
 #ifdef CPANEL
 #include "cpanel.h"
 #endif

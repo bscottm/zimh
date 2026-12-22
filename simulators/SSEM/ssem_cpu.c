@@ -82,6 +82,7 @@
 #include <stdint.h>
 
 #include "ssem_defs.h"
+#include "simevents/sim_burst.h"
 
 uint32_t S[MEMSIZE] = { 0 };      /* storage (memory) */
 

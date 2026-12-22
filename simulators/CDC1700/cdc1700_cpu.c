@@ -143,6 +143,7 @@
 #include <stdint.h>
 
 #include "cdc1700_defs.h"
+#include "simevents/sim_burst.h"
 
 uint16_t M[MAXMEMSIZE];
 uint8_t P[MAXMEMSIZE];

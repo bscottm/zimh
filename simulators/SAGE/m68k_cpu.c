@@ -39,6 +39,7 @@
 #include <stdint.h>
 
 #include "m68k_cpu.h"
+#include "simevents/sim_burst.h"
 
 /* status reg flags */
 #define FLAG_C          0x0001

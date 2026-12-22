@@ -9,6 +9,7 @@
 
 #include "sim_defs.h"
 #include "scp.h"
+#include "simevents/sim_burst.h"
 #include "simevents/sim_events.h"
 #include "simevents/sim_wallclock.h"
 #include "xalloc.h"
@@ -20,6 +21,7 @@
 
 #define EVENTQ_INITIAL_CAPACITY 64
 
+int32_t sim_burst_count_ = 0; /* private to the burst API in sim_burst.h */
 static SIM_EVENT_HEAP *queue; /* Pending events, or NULL before the first */
 static double burst_end;      /* Time at which the burst count reaches zero */
 static double burst_start;    /* Time at which the current burst began */
@@ -97,7 +99,7 @@ uint32_t sim_eventq_rtime(void)
  * due, one idle burst from now if there is none, or at the burst cap if that
  * is sooner (so that an event posted by another thread is seen in time).
  * The caller holds the lock. */
-static void arm(double now)
+static void burst_arm(double now)
 {
     const SIM_UNIT_EVENT *head = (queue != NULL) ? sim_pending_event(queue) : NULL;
     double end = (head != NULL) ? head->due_time : now + NOQUEUE_WAIT;
@@ -179,7 +181,7 @@ void sim_eventq_insert(UNIT *uptr, int32_t delay)
 
     QUEUE_LOCK();
     if (insert_at(uptr, now, delay, false))
-        arm(now);
+        burst_arm(now);
     QUEUE_UNLOCK();
 }
 
@@ -192,7 +194,7 @@ bool sim_eventq_remove(UNIT *uptr)
     QUEUE_LOCK();
     removed = remove_unit(uptr, &was_head);
     if (removed && was_head)
-        arm(now);
+        burst_arm(now);
     QUEUE_UNLOCK();
     return removed;
 }
@@ -242,7 +244,7 @@ UNIT *sim_eventq_pop_due(void)
         uptr->event_queued = false;
         uptr->time = 0;
         popped_posted = ev.posted;
-        arm(now);
+        burst_arm(now);
     }
     QUEUE_UNLOCK();
     return uptr;
@@ -258,7 +260,7 @@ void sim_eventq_rearm(void)
     double now = sim_eventq_time();
 
     QUEUE_LOCK();
-    arm(now);
+    burst_arm(now);
     QUEUE_UNLOCK();
 }
 

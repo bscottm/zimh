@@ -235,6 +235,7 @@
 #include <stdint.h>
 
 #include "nova_defs.h"
+#include "simevents/sim_burst.h"
 
 
 #define PCQ_SIZE        64                              /* must be 2**n */

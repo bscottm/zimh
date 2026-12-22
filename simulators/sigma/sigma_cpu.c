@@ -124,6 +124,7 @@
 #include <stdint.h>
 
 #include "sigma_io_defs.h"
+#include "simevents/sim_burst.h"
 
 #define CPUF_V_MODEL    (UNIT_V_UF + 6)                 /* CPU model */
 #define CPUF_M_MODEL    0x7

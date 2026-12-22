@@ -101,6 +101,7 @@
 #include <stdint.h>
 
 #include "pdp8_defs.h"
+#include "simevents/sim_burst.h"
 
 extern int32_t int_req;
 extern uint16_t M[];

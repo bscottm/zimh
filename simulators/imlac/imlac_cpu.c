@@ -29,6 +29,7 @@
 
 #include "imlac_defs.h"
 #include "display/display.h"
+#include "simevents/sim_burst.h"
 
 
 /* Debug */

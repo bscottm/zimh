@@ -156,6 +156,7 @@ See TX-0 memo M-5001-19 for a simple formula for cry, used in the code below.
 #include <stdint.h>
 
 #include "tx0_defs.h"
+#include "simevents/sim_burst.h"
 
 #define OPR_CLA         0100000 /* 0.8 */
 #define OPR_AMB         0040000 /* 0.7 */

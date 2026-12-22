@@ -74,6 +74,7 @@
 #include "sim_time.h"
 #include "sim_timer_internal.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 #include "simevents/sim_events.h"
 #include "simevents/sim_wallclock.h"
 

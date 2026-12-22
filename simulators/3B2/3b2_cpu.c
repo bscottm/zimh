@@ -53,6 +53,7 @@
 #include <string.h>
 
 #include "3b2_cpu.h"
+#include "simevents/sim_burst.h"
 
 #if defined(REV3)
 #include "3b2_if.h"

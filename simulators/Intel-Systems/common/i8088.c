@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "simevents/sim_burst.h"
 
 /* simulator routines */
 void set_cpuint(int32_t int_num);

@@ -181,7 +181,7 @@ per-instruction `aio_check_event()` and no `sim_asynch_check`.
   limit. A 64-bit integer key would remove it; the heap compares `double`
   today.
 - **Delays are 32-bit.** `sim_interval` is `int32_t`, so no event is more than
-  `INT_MAX` instructions ahead of "now"; `arm()` relies on that when it
+  `INT_MAX` instructions ahead of "now"; `burst_arm()` relies on that when it
   converts a due time back to a countdown. The activation API still takes raw
   `int32` delays. A named non-negative delay type (the audit an earlier plan,
   `EVENT_QUEUE_DELAY_TYPES.md`, proposed; removed because the overdue deltas

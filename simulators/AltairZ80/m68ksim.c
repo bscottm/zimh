@@ -84,6 +84,7 @@
 #include "m68k.h"
 #include "m68ksim.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 /* Read/write macros */
 #define READ_BYTE(BASE, ADDR) (BASE)[ADDR]

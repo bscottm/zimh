@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "test_cmocka.h"
+#include "simevents/sim_burst.h"
 
 #include "scp.h"
 #include "sim_defs.h"

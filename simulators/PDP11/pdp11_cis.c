@@ -91,6 +91,7 @@
 #include <stdint.h>
 
 #include "pdp11_defs.h"
+#include "simevents/sim_burst.h"
 
 /* Opcode bits */
 

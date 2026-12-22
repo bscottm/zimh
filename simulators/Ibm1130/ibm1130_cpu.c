@@ -152,6 +152,7 @@
 #include <stdint.h>
 
 #include "ibm1130_defs.h"
+#include "simevents/sim_burst.h"
 
 #define save_ibkpt  (cpu_unit.u3)           /* will be SAVEd */
 

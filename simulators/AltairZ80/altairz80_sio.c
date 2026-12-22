@@ -54,6 +54,7 @@
 
 #include "altairz80_defs.h"
 #include "sim_tmxr.h"
+#include "simevents/sim_burst.h"
 
 uint8_t *URLContents(const char *URL, uint32_t *length);
 #ifndef URL_READER_SUPPORT

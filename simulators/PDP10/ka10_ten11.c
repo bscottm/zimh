@@ -23,13 +23,10 @@
    specific to the MIT AI lab PDP-10.
 */
 
-#include <inttypes.h>
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "kx10_defs.h"
 #include "sim_tmxr.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 
 #if (NUM_DEVS_TEN11 > 0)

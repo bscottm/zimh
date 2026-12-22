@@ -36,6 +36,7 @@
 #include <stdint.h>
 
 #include "altairz80_defs.h"
+#include "simevents/sim_burst.h"
 
 #define FLAG_C  1
 #define FLAG_N  2

@@ -23,11 +23,9 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <setjmp.h>
-#include <stdint.h>
-
 #include "sim_defs.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 #include "nd100_defs.h"
 

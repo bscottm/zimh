@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "test_cmocka.h"
+#include "simevents/sim_burst.h"
 
 #include <stdbool.h>
 #include <stdint.h>

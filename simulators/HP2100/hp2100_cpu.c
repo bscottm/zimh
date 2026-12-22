@@ -942,6 +942,8 @@
 #include "hp2100_cpu.h"
 #include "hp2100_cpu_dmm.h"
 
+#include "simevents/sim_burst.h"
+
 
 
 /* Lost time workaround */

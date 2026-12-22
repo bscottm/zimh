@@ -340,6 +340,7 @@
 #include <stdint.h>
 
 #include "nova_defs.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_MICRO    (UNIT_V_UF)                     /* Microeclipse? */
 #define UNIT_V_17B      (UNIT_V_UF)                     /* 17 bit MAP */

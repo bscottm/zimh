@@ -45,9 +45,7 @@
 */
 
 #include "pdq3_defs.h"
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_burst.h"
 
 /* some simulator publics */
 t_stat cpu_ex (t_value *vptr, t_addr addr, UNIT *uptr, int32_t sw);
