@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "test_cmocka.h"
+#include "simevents/sim_burst.h"
 
 #include "swtp_defs.h"
 

@@ -75,14 +75,13 @@
 
 
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "hp3000_defs.h"
 #include "hp3000_cpu.h"
 #include "hp3000_cpu_fp.h"
 #include "hp3000_cpu_ims.h"
 #include "hp3000_mem.h"
+
+#include "simevents/sim_burst.h"
 
 
 

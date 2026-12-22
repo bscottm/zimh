@@ -83,6 +83,7 @@
 #include <stdint.h>
 
 #include "i7090_defs.h"
+#include "simevents/sim_burst.h"
 
 #define HIST_XCT        1       /* instruction */
 #define HIST_INT        2       /* interrupt cycle */

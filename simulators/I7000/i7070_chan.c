@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "i7070_defs.h"
+#include "simevents/sim_burst.h"
 
 extern UNIT         cpu_unit;
 

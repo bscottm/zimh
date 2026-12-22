@@ -360,6 +360,7 @@ Fx | HPL APL  JC SIO  -   -   -   -   -   -   -   -   -   -   -   -
 #include <stdint.h>
 
 #include "s3_defs.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_M15      (UNIT_V_UF)                     /* Model 15 extensions */
 #define UNIT_M15        (1 << UNIT_V_M15)

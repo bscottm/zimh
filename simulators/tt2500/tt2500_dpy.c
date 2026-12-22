@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "tt2500_defs.h"
+#include "simevents/sim_burst.h"
 
 /* Debug */
 #define DBG_REG         0001

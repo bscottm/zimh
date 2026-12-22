@@ -225,10 +225,9 @@
      to XR; the user must examine or deposit location 0.
 */
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "h316_defs.h"
+#include "simevents/sim_burst.h"
+
 #ifdef VM_IMPTIP
 #include "h316_imp.h"
 #endif

@@ -60,9 +60,7 @@
 
 #include "i7080_defs.h"
 #include "sim_card.h"
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_MSIZE    (UNIT_V_UF + 0)
 #define UNIT_MSIZE      (017 << UNIT_V_MSIZE)

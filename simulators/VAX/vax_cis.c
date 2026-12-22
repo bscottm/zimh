@@ -57,6 +57,7 @@
 #include "vax_cis.h"
 #include "vax_cpu.h"
 #include "vax_sys.h"
+#include "simevents/sim_burst.h"
 
 /* Decimal string structure */
 

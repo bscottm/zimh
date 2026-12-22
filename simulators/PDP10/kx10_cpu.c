@@ -94,13 +94,10 @@
 
 */
 
-#include <inttypes.h>
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "kx10_defs.h"
 #include "sim_timer.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 #define HIST_PC         0x40000000
 #define HIST_PC2        0x80000000

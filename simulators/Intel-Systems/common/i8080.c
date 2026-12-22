@@ -109,11 +109,9 @@
                 addresses.
 */
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "system_defs.h"
 #include "i8080_symbol_internal.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_OPSTOP   (UNIT_V_UF)     /* Stop on Invalid OP? */
 #define UNIT_OPSTOP     (1 << UNIT_V_OPSTOP)

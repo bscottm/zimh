@@ -136,12 +136,11 @@
         i1401_sys.c     add sim_devices table entry
 */
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "i1401_defs.h"
 #include "i1401_bool_internal.h"
 #include "i1401_dat.h"
+
+#include "simevents/sim_burst.h"
 
 #define PCQ_SIZE        64                              /* must be 2**n */
 #define PCQ_MASK        (PCQ_SIZE - 1)

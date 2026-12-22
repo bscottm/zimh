@@ -50,12 +50,11 @@
  *     user locale is UTF-8.
  * 13) A lot of comments in Russian (UTF-8).
  */
-#include "besm6_defs.h"
-#include <float.h>
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
 
+#include <float.h>
+
+#include "besm6_defs.h"
+#include "simevents/sim_burst.h"
 
 t_value memory [MEMSIZE];
 uint32_t PC, RK, Aex, M [NREGS], RAU, RUU;

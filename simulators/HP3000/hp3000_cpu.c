@@ -732,16 +732,13 @@
        simulator.
 */
 
-
-
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "hp3000_defs.h"
 #include "hp3000_cpu.h"
 #include "hp3000_cpu_ims.h"
 #include "hp3000_mem.h"
 #include "hp3000_io.h"
+
+#include "simevents/sim_burst.h"
 
 
 

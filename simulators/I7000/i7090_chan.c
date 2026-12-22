@@ -50,6 +50,7 @@
 #include <stdint.h>
 
 #include "i7090_defs.h"
+#include "simevents/sim_burst.h"
 
 extern uint16_t     iotraps;
 extern uint8_t      iocheck;

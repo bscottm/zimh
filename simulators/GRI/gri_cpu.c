@@ -150,6 +150,7 @@
 #include <stdint.h>
 
 #include "gri_defs.h"
+#include "simevents/sim_burst.h"
 
 #define SCQ_SIZE        64                              /* must be 2**n */
 #define SCQ_MASK        (SCQ_SIZE - 1)

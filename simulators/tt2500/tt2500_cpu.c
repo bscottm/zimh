@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "tt2500_defs.h"
+#include "simevents/sim_burst.h"
 #ifdef USE_DISPLAY
 #include "display/display.h"
 #endif

@@ -105,6 +105,7 @@
 #include <stdint.h>
 
 #include "i650_defs.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_MSIZE    (UNIT_V_UF + 0)
 #define UNIT_MSIZE      (7 << UNIT_V_MSIZE)

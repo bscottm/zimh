@@ -85,8 +85,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "sim_types.h"
 #include "system_defs.h"
+#include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_OPSTOP   (UNIT_V_UF)             /* Stop on Invalid OP? */
 #define UNIT_OPSTOP     (1 << UNIT_V_OPSTOP)

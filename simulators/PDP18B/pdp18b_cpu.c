@@ -284,6 +284,7 @@
 #include <stdint.h>
 
 #include "pdp18b_cpu_internal.h"
+#include "simevents/sim_burst.h"
 
 #define SEXT(x)         ((int32_t) (((x) & SIGN)? (x) | ~DMASK: (x) & DMASK))
 

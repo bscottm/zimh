@@ -24,10 +24,8 @@
    in this Software without prior written authorization from Lars Brinkhoff.
 */
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "stub_defs.h"
+#include "simevents/sim_burst.h"
 #include "simevents/sim_events.h"
 
 /* Debug */

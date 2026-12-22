@@ -25,6 +25,8 @@
 #define USE_IPU_CODE
 
 #include "sim_platform.h"
+#include "simevents/sim_burst.h"
+
 #if defined(SIM_ASYNCH_IO)
 #    include "sim_threads.h"
 #endif

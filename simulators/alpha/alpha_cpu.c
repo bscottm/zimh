@@ -126,6 +126,7 @@
 #include <stdint.h>
 
 #include "alpha_defs.h"
+#include "simevents/sim_burst.h"
 
 #define UNIT_V_CONH     (UNIT_V_UF + 0)                 /* halt to console */
 #define UNIT_V_MSIZE    (UNIT_V_UF + 1)

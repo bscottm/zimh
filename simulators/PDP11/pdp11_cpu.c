@@ -242,11 +242,9 @@
 
 /* Definitions */
 
-#include <stdbool.h>
-#include <stdint.h>
-
 #include "pdp11_defs.h"
 #include "pdp11_cpumod.h"
+#include "simevents/sim_burst.h"
 
 #define PCQ_SIZE        64                              /* must be 2**n */
 #define PCQ_MASK        (PCQ_SIZE - 1)

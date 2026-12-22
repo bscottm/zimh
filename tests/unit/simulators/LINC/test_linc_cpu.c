@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "test_cmocka.h"
+#include "simevents/sim_burst.h"
 
 #include "linc_defs.h"
 #include "scp.h"

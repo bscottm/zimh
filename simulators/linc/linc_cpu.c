@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include "linc_defs.h"
+#include "simevents/sim_burst.h"
 
 
 /* Debug */

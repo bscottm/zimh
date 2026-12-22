@@ -26,6 +26,7 @@
 
 #include "altairz80_defs.h"
 #include "i86.h"
+#include "simevents/sim_burst.h"
 
 /* GLOBAL */
 volatile int intr;

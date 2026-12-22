@@ -37,6 +37,7 @@
 
 #include "m68k.h"
 #include "sim_types.h"
+#include "simevents/sim_burst.h"
 
 #define SWITCHCPU_DEFAULT 0xfd
 

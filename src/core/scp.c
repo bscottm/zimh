@@ -218,6 +218,7 @@
 #include "sim_video.h"
 #include "sim_sock.h"
 #include "sim_frontpanel.h"
+#include "simevents/sim_burst.h"
 #include "simevents/sim_events.h"
 #include "zimh_version.h"
 #include <ctype.h>
@@ -446,7 +447,6 @@ const char *sim_prog_name = NULL;                       /* pointer to the execut
                                                         /* Executable's prefix, e.g, "zimh-" */
 const char *sim_prog_prefix = SIM_EXE_PREFIX(ZIMH_EXECUTABLE_PREFIX);
 DEVICE *sim_dflt_dev = NULL;
-int32_t sim_burst_count_ = 0;                           /* private to the burst API in scp.h */
 const char *sim_vm_interval_units = "instructions";     /* Simulator can change to "cycles" as needed */
 const char *sim_vm_step_unit = "instruction";           /* Simulator can change */
 int32_t sim_switches = 0;

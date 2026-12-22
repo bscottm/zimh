@@ -137,9 +137,7 @@
 */
 
 #include "pdp10_defs.h"
-#include <setjmp.h>
-#include <stdbool.h>
-#include <stdint.h>
+#include "simevents/sim_burst.h"
 
 #define PCQ_SIZE        64                              /* must be 2**n */
 #define PCQ_MASK        (PCQ_SIZE - 1)

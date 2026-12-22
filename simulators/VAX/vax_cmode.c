@@ -45,6 +45,7 @@
 #include "vax_cmode.h"
 #include "vax_cpu.h"
 #include "vax_sys.h"
+#include "simevents/sim_burst.h"
 
 #if defined (CMPM_VAX)
 
