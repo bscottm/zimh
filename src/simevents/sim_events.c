@@ -267,6 +267,8 @@ t_stat sim_cancel(UNIT *uptr)
     t_stat cancel_status;
 
     aio_in_main_thread(uptr);
+    if (sim_timer_coschedule_cancel(uptr))
+        return SCPE_OK;
     if ((uptr->cancel) && uptr->cancel(uptr))
         return SCPE_OK;
     if (uptr->dynflags & UNIT_TMR_UNIT) {
@@ -312,7 +314,7 @@ void sim_cancel_all_events(void)
 bool sim_is_active(UNIT *uptr)
 {
     aio_in_main_thread(uptr);
-    return (sim_eventq_is_queued(uptr) || uptr->next != NULL || unit_has_aio_pending(uptr) ||
+    return (sim_eventq_is_queued(uptr) || sim_timer_is_coscheduled(uptr) || unit_has_aio_pending(uptr) ||
             ((uptr->dynflags & UNIT_TMR_UNIT) && sim_timer_is_active(uptr)));
 }
 

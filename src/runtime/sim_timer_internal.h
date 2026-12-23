@@ -10,12 +10,12 @@
 #include <stdio.h>
 
 #include "sim_defs.h"
+#include "simevents/coschedule.h"
 
 typedef struct RTC {
     UNIT *clock_unit; /* registered ticking clock unit */
     UNIT *timer_unit; /* related clock assist unit */
-    UNIT *clock_cosched_queue;
-    int32_t cosched_interval;
+    SIM_COSCHED cosched; /* UNITs waiting for ticks of this clock */
     uint32_t ticks;               /* ticks */
     uint32_t hz;                  /* tick rate */
     uint32_t last_hz;             /* prior tick rate */

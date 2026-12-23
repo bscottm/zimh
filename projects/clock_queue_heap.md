@@ -93,7 +93,7 @@ the heap at `sim_process_event` / `aio_check_event`. That is the point where
    `sim_asynch_queue` and the lock-free two-phase stack are gone; see
    "Asynchronous posts" below.
 5. Make cancel O(log n) if profiling asks for it.
-6. **Planned.** Replace the coscheduled-clock delta lists with heaps; see
+6. **Done.** The coscheduled-clock delta lists are heaps; see
    "Coscheduled clock queues" below.
 
 ## Exact time
@@ -172,90 +172,136 @@ per-instruction `aio_check_event()` and no `sim_asynch_check`.
 
 ## Coscheduled clock queues
 
-Status: planned, not started.
+Status: done (`src/simevents/coschedule.{c,h}`).
 
-`sim_clock_coschedule_tmr(uptr, tmr, ticks)` (`src/runtime/sim_timer.c`)
-lets a device ask for "N ticks of clock `tmr` from now" instead of an
-instruction or microsecond delay. A coscheduled UNIT is just another UNIT
-event, but it is kept in the old representation this plan removed from the
-unit event queue:
+`sim_clock_coschedule_tmr(uptr, tmr, ticks)` lets a device wait for a number of
+ticks of clock `tmr` instead of instructions or host microseconds. A
+coscheduled UNIT is just another UNIT event, but it was kept in the
+representation this plan removed from the instruction queue: a per-clock delta
+list (`rtc->clock_cosched_queue`) linked through `UNIT::next` and ended by
+`QUEUE_LIST_END`, with `UNIT::time` reused as the delta, `cosched_interval` as
+a hand-resynced countdown, and `UNIT::cancel` bound to a trampoline so that
+`sim_cancel` could find the entry.
 
-- a per-clock singly linked delta list, `rtc->clock_cosched_queue`, linked
-  through `UNIT::next` and ended by `QUEUE_LIST_END` (the last user of the
-  sentinel: `sim_defs.h`, 27 uses in `sim_timer.c`, 4 in `test_sim_timer.c`);
-- `UNIT::time` reused as the delta to the previous entry, and
-  `rtc->cosched_interval` as a running countdown of the head's delta, resynced
-  by hand (`clock_cosched_queue->time = rtc->cosched_interval`);
-- `UNIT::cancel = &_sim_coschedule_cancel`, a trampoline so that
-  `sim_cancel` can find and unlink the entry;
-- readers (`sim_activate_time`, `sim_activate_time_usecs`) that walk the list
-  and sum deltas, and four migration paths (clock stop, recalibration,
-  `sim_timer_activate_after`) that splice the list back into the main queue.
+Each clock now owns a `SIM_COSCHED` (`coschedule.h`): a min-heap keyed by the
+absolute tick at which each UNIT falls due, with the usual first-in-first-out
+tiebreak. The queue counts ticks itself. `sim_timer_tick_svc` runs the clock's
+action, calls `sim_cosched_advance`, and takes everything now due with
+`sim_cosched_take_due`. The module touches no UNIT field, so `UNIT::next`,
+`UNIT::time` and `UNIT::cancel` are no longer used for coscheduling, and the
+sentinel, `cosched_interval` and the trampoline are gone. `QUEUE_LIST_END` is
+deleted from `sim_defs.h`.
 
-It has the same defects as the old instruction queue: every operation is a
-walk, deltas must be repaired on insert and cancel, and "N ticks" has no fixed
-reference. `ticks = 1` called from inside a tick means the next tick, but
-called from a guest `MTPR` (as `vax_icr.c` `tmr_sched` does) it means the
-second tick, so the first firing can be up to a tick late.
+- **Same behavior.** A UNIT queued for `ticks` of 0 or 1 falls due on the next
+  tick, for 2 on the tick after, and so on, exactly as before. (The old
+  comment said "1 means the second tick"; the countdown actually reached zero
+  on the first. Tests now pin it.) A UNIT queued from inside the clock's own
+  action, before the advance, counts that tick as its first.
+- **Batch dispatch.** The due UNITs are all taken before any runs, because
+  running one may coschedule it again with no delay, and it must then wait for
+  the next tick. If a dispatched UNIT fails, the ones not yet run go back on
+  the queue, due next tick. The old code left them half-linked.
+- **Lookup.** `sim_is_active` and `sim_cancel` ask `sim_timer_is_coscheduled`
+  and `sim_timer_coschedule_cancel`, which look at each clock's heap (a null
+  check apiece when it is empty) instead of reading `UNIT::next`. A UNIT that
+  has its own `cancel` hook (disk, tape) is no longer clobbered by being
+  coscheduled.
+- **Migration.** Clock stop, clock change and clock deregistration share one
+  helper, `cosched_migrate`.
+- **Unused UNIT field.** Nothing in the event system links through
+  `UNIT::next` any more. Removing it changes the UNIT layout (see
+  `projects/unit_layout_dependency.md`), and some simulators may use the field
+  for their own lists, so it stays for now, marked unused. Check the
+  simulators, then remove it.
+
+Two old defects came out of the rewrite and are listed here because they
+changed:
+
+- `sim_show_clock_queues` printed each entry's predecessor's wait, so the head
+  always read "on next tick". It now prints the entry's own ticks left.
+- `sim_stop_timer_services` started its running total at the head's countdown
+  and then added the head's delta (which is the same number), so every UNIT
+  migrated at a stop got its remaining time counted twice. It now uses each
+  UNIT's own ticks left.
+
+Fixed after the rewrite: `sim_activate_time` and `sim_activate_time_usecs`
+reported a UNIT with N > 0 ticks left as firing one tick later than it does,
+because they counted the coming tick twice. Both now use
+`cosched_activate_time`. The guest could see it: VAX `icr_rd` interpolates
+its 10 ms period (coscheduled for 1 tick) from the time left, and an
+over-reported time left made ICR read as already at overflow. The same
+misreading put `sim_timer_activate_after`'s long delays one tick before the
+calibration they were meant to follow (`ticks_til_calib - 1`), so they fired
+one tick early. They now wait `ticks_til_calib` ticks.
+
+## 64-bit time base
+
+Status: planned. Not started.
+
+The unit event queue keeps time in `double`: `burst_end`, `burst_start`, each
+`SIM_UNIT_EVENT::due_time`, and `sim_gtime()` itself. A double holds whole
+numbers exactly only up to 2^53 instructions. That is about 104 days of
+simulated time at 1 GIPS, or under three years at 100 MIPS. Past that point:
+
+- `burst_end - sim_burst_count_` rounds, so `sim_gtime()` stops counting by
+  ones.
+- Two events one instruction apart can get the same key, and their order
+  then depends only on the heap's first-in-first-out tiebreak.
+- `sim_eventq_set_time` shifts every key by a double, which rounds again.
+
+Separately, `sim_grtime()` is 32 bits and wraps after 2^32 instructions. That
+is 47 minutes at 1.5 MIPS, but only 43 seconds at 100 MIPS. Its callers rely
+on the wrap: they store it in `uint32_t` or in `UNIT` `int32` fields
+(`LASTT` is `u3`) and subtract modulo 2^32. `sim_activate_notbefore` and
+`SIM_POST_NOTBEFORE` compare an `int32_t` target with a half-window test.
 
 ### Proposal
 
-- Each clock owns a `SIM_EVENT_HEAP` of UNITs keyed by absolute tick number
-  (`due_tick`, a `double` like the other keys) with the usual `seq` FIFO
-  tiebreak. Equal-tick units fire in coschedule order, as they do today.
-- Define "N ticks" against the tick edge that most recently happened:
-  `due_tick = ticks_elapsed + 1 + N`, where `N = 0` is the next edge. The
-  meaning no longer depends on when in the tick interval the call is made.
-  This is a deliberate, documented behavior change for out-of-tick callers; the
-  callers that use `0` or call from tick service see none.
-- `sim_timer_tick_svc` pops every entry with `due_tick <= now` and activates
-  it, instead of decrementing `cosched_interval` and walking deltas. Units
-  with `usecs_remaining` still go back through `sim_timer_activate_after`.
-- Cancel and the "is it coscheduled" test use the heap, so
-  `_sim_coschedule_cancel`, `UNIT::cancel` as a coschedule marker,
-  `cosched_interval`, `clock_cosched_queue`, the sentinel, and the use of
-  `UNIT::next` and `UNIT::time` as list state all go. The heap needs a
-  membership test (a linear find is fine for the handful of coscheduled units;
-  an `event_queued`-style marker is the alternative, see "Queued marker").
-- `sim_activate_time*` become a lookup: `(due_tick - now)` ticks plus the time
-  to the next edge. The migration paths become "drain the heap into the main
-  queue", one loop instead of four splices.
-- With the last user gone, `QUEUE_LIST_END` is deleted from `sim_defs.h`, and
-  `UNIT::next` can be removed once nothing else links through it (check the
-  simulators: `grep -w next` over UNIT users, not just `sim_timer.c`).
+Make the base clock a `uint64_t` instruction count. Everything else derives
+from it:
 
-### Module
+- `burst_end`, `burst_start` and `due_time` become `uint64_t`. The heap
+  compares integers. `burst_arm` still converts a due time to an `int32_t`
+  countdown, which is safe because no event is more than `INT32_MAX` ahead.
+- A new `sim_gtime64()` (name open) returns the count. At 1 GIPS it wraps
+  after about 585 years.
+- `sim_gtime()` stays and returns `(double)sim_gtime64()`. Its roughly 40
+  callers (the `fmod(sim_gtime() / x, ...)` rotational-position macros, the
+  throttle, idle, expect and the debug prefix) are unchanged. New code and the
+  core move to `sim_gtime64()` as they are touched.
+- `sim_grtime()` stays 32 bits: the low half of the count plus
+  `rtime_offset`. Its callers and the not-before comparisons are unchanged.
+- `sim_eventq_set_time(now, rtime)` takes a `uint64_t` `now` and shifts the
+  keys by a signed 64-bit difference.
+- Save/restore keeps the file format: the saved time stays a double (exact
+  for any session short of 2^53 instructions) and the saved rtime stays 32
+  bits. Restore rounds the double to the count.
 
-The coschedule queue moves out of `sim_timer.c` into
-`src/simevents/coschedule.{c,h}`, beside `event_queue.c` and `wallclock.c`.
-The module owns the per-clock heap, the `due_tick` arithmetic, cancel,
-membership, the time-to-fire lookup and the drain. It knows nothing about
-`RTC` or host time: `sim_timer.c` passes in the tick number and receives the
-due units, and keeps `sim_clock_coschedule*` as thin wrappers so the callers
-do not change. That also makes the queue unit-testable on its own, with the
-`sim_timer.c` tests reduced to the clock-facing behavior.
+### Touch points
 
-### Scope and staging
+- `src/simevents/event_queue.c` and the `SIM_UNIT_EVENT` heap
+  (`minheap.{c,h}`): key type and comparison.
+- `src/simevents/wallclock.c`: `sample_gtime` and `instructions_until` mix
+  instruction times with host seconds. Instruction differences become
+  `uint64_t` and are converted to double only where they meet a rate.
+- `src/runtime/sim_timer.c`: `rtc->gtime`, `sim_idle_end_time`,
+  `sim_throt_inst_start` and `sim_timer_stop_time` are instruction times kept
+  as doubles. They can move to `uint64_t` in the same change or after it.
+- `src/core/scp.c` save/restore (around lines 7011 and 7241).
+- Tests: `test_scp_events.c` (time and rtime), `test_minheap.c` (key order
+  near 2^53, which a double cannot tell apart), `test_wallclock.c`, and a
+  save/restore round trip.
 
-The state is private to `sim_timer.c` (64 references), `sim_timer.h` /
-`sim_timer_internal.h` (7) and `test_sim_timer.c` (29). The public entry
-points keep their signatures, so the ~21 simulator and `sim_tmxr` callers do
-not change. `test_vax_icr.c` (3) pins the 10 ms coschedule case.
+### Before starting
 
-1. Extend `test_sim_timer.c` first so it pins today's observable behavior:
-   ordering of equal ticks, cancel from the middle, `sim_activate_time*`
-   values, a migration on clock stop and on recalibration, `usecs_remaining`
-   re-entry. Add the "N ticks from a mid-interval call" case with today's
-   result so the change shows up as a deliberate diff.
-2. Add `src/simevents/coschedule.{c,h}` and swap the representation behind
-   the same functions, with its own tests in the existing simevents harness. Tests unchanged except
-   the deliberate mid-interval case.
-3. Delete the sentinel, `cosched_interval`, the trampoline and the dead
-   `UNIT` field uses.
+Two earlier items touched the same functions and are done: the
+`sim_activate_time*` off-by-one for coscheduled UNITs, and splitting
+`sim_timer_activate_after` (`projects/sim_burst_api.md`).
 
-The full suite and the ITS bake test are the check for the behavior change,
-since the simulators that coschedule (3B2, B5500, PDP-10, PDP-11, SEL32, VAX
-ICR) are the ones exposed to it.
+Fixed while writing this plan: `sim_rtcn_calb` formed its delay products
+(`currd * ticksper`, `based * ticksper`, `10 * currd`) in `int32_t`, which
+overflows once the calibrated rate passes about 2 GIPS. They are now formed
+in 64 bits and saturated by `calb_delay`.
 
 ## Risks and open items
 
@@ -268,7 +314,7 @@ ICR) are the ones exposed to it.
   instruction counts exactly up to 2^53 (about 9 x 10^15; roughly three years
   of simulated time at 100 MIPS). The list's `sim_vm_time` had the same
   limit. A 64-bit integer key would remove it; the heap compares `double`
-  today.
+  today. See "64-bit time base" above.
 - **Delays are 32-bit.** `sim_interval` is `int32_t`, so no event is more than
   `INT_MAX` instructions ahead of "now"; `burst_arm()` relies on that when it
   converts a due time back to a countdown. The activation API still takes raw
@@ -282,7 +328,7 @@ ICR) are the ones exposed to it.
 - **`UNIT::time` of a queued UNIT** is now only the delay it was queued with,
   kept for display and for tests; it is no longer the distance to the
   previous event. Nothing in the tree reads it as such.
-- **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is now only the link of the coscheduled-clock lists.
+- **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is no longer used by the event system.
 - **Determinism.** The heap must never make instruction-timed events depend
   on host time. Host-time events stay in the wallclock heap, and only the
   poll UNIT crosses over (see `sim_wallclock_min_usec`).

@@ -17,6 +17,7 @@
 #include "test_cmocka.h"
 
 #include "sim_defs.h"
+#include "simevents/coschedule.h"
 #include "simevents/sim_wallclock.h"
 
 #define NUM_TEST_UNITS 16
@@ -530,6 +531,142 @@ static void test_resize_keeps_fifo_order(void **state)
     sim_dispose_event_heap(h);
 }
 
+/* ---- Coschedule queue (src/simevents/coschedule.c) ---- */
+
+/* An empty queue answers every question without allocating. */
+static void test_cosched_empty_queue(void **state)
+{
+    SIM_COSCHED q = {0};
+    int32_t ticks;
+    UNIT *due[2];
+
+    (void)state;
+
+    assert_int_equal(sim_cosched_count(&q), 0);
+    assert_null(sim_cosched_head(&q));
+    assert_false(sim_cosched_contains(&q, &test_units[0]));
+    assert_false(sim_cosched_ticks_left(&q, &test_units[0], &ticks));
+    assert_false(sim_cosched_remove(&q, &test_units[0]));
+    assert_false(sim_cosched_has_due(&q));
+    assert_int_equal(sim_cosched_take_due(&q, due, 2), 0);
+    assert_int_equal(sim_cosched_snapshot(&q, (SIM_COSCHED_ENTRY[1]){0}, 1), 0);
+}
+
+/* A UNIT falls due on the tick it asked for. Zero and one both mean the next
+ * tick, and the ticks left count down as ticks complete. */
+static void test_cosched_counts_ticks(void **state)
+{
+    SIM_COSCHED q = {0};
+    UNIT *due[4];
+    int32_t ticks;
+
+    (void)state;
+
+    sim_cosched_add(&q, &test_units[0], 0);
+    sim_cosched_add(&q, &test_units[1], 1);
+    sim_cosched_add(&q, &test_units[2], 3);
+    assert_true(sim_cosched_ticks_left(&q, &test_units[2], &ticks));
+    assert_int_equal(ticks, 3);
+
+    sim_cosched_advance(&q); /* tick 1 */
+    assert_int_equal(sim_cosched_take_due(&q, due, 4), 2);
+    assert_ptr_equal(due[0], &test_units[0]);
+    assert_ptr_equal(due[1], &test_units[1]);
+    assert_true(sim_cosched_ticks_left(&q, &test_units[2], &ticks));
+    assert_int_equal(ticks, 2);
+
+    sim_cosched_advance(&q); /* tick 2 */
+    assert_int_equal(sim_cosched_take_due(&q, due, 4), 0);
+    sim_cosched_advance(&q); /* tick 3 */
+    assert_int_equal(sim_cosched_take_due(&q, due, 4), 1);
+    assert_ptr_equal(due[0], &test_units[2]);
+    assert_int_equal(sim_cosched_count(&q), 0);
+    sim_dispose_event_heap(q.heap);
+}
+
+/* UNITs due on the same tick come out in the order they were added, and a
+ * negative delay is treated as zero. */
+static void test_cosched_same_tick_keeps_order(void **state)
+{
+    SIM_COSCHED q = {0};
+    UNIT *due[4];
+
+    (void)state;
+
+    sim_cosched_add(&q, &test_units[2], 2);
+    sim_cosched_add(&q, &test_units[0], 2);
+    sim_cosched_add(&q, &test_units[1], -5);
+    sim_cosched_advance(&q);
+    assert_int_equal(sim_cosched_take_due(&q, due, 4), 1);
+    assert_ptr_equal(due[0], &test_units[1]);
+    sim_cosched_advance(&q);
+    assert_int_equal(sim_cosched_take_due(&q, due, 4), 2);
+    assert_ptr_equal(due[0], &test_units[2]);
+    assert_ptr_equal(due[1], &test_units[0]);
+    sim_dispose_event_heap(q.heap);
+}
+
+/* Taking due UNITs is bounded by the caller's room; the rest stay queued. A
+ * UNIT added with no delay after the advance is already due, which is why the
+ * clock takes the whole batch before it runs any of it. */
+static void test_cosched_take_due_is_bounded(void **state)
+{
+    SIM_COSCHED q = {0};
+    UNIT *due[2];
+
+    (void)state;
+
+    sim_cosched_add(&q, &test_units[0], 0);
+    sim_cosched_add(&q, &test_units[1], 0);
+    sim_cosched_add(&q, &test_units[2], 0);
+    sim_cosched_advance(&q);
+    assert_int_equal(sim_cosched_take_due(&q, due, 2), 2);
+    assert_int_equal(sim_cosched_count(&q), 1);
+    assert_true(sim_cosched_has_due(&q));
+
+    sim_cosched_add(&q, &test_units[3], 0); /* "run" unit 0 again */
+    assert_int_equal(sim_cosched_take_due(&q, due, 2), 2);
+    assert_ptr_equal(due[0], &test_units[2]);
+    assert_ptr_equal(due[1], &test_units[3]);
+    sim_dispose_event_heap(q.heap);
+}
+
+/* Removal finds a UNIT anywhere, leaves the others' due ticks alone, and the
+ * snapshot lists the queue in firing order with ticks left. */
+static void test_cosched_remove_and_snapshot(void **state)
+{
+    SIM_COSCHED q = {0};
+    SIM_COSCHED_ENTRY out[3];
+    int32_t ticks;
+
+    (void)state;
+
+    sim_cosched_add(&q, &test_units[0], 5);
+    sim_cosched_add(&q, &test_units[1], 2);
+    sim_cosched_add(&q, &test_units[2], 8);
+    assert_ptr_equal(sim_cosched_head(&q), &test_units[1]);
+    assert_true(sim_cosched_contains(&q, &test_units[0]));
+
+    assert_true(sim_cosched_remove(&q, &test_units[0]));
+    assert_false(sim_cosched_contains(&q, &test_units[0]));
+    assert_false(sim_cosched_remove(&q, &test_units[0]));
+    assert_true(sim_cosched_ticks_left(&q, &test_units[2], &ticks));
+    assert_int_equal(ticks, 8);
+
+    assert_int_equal(sim_cosched_snapshot(&q, out, 3), 2);
+    assert_ptr_equal(out[0].unit, &test_units[1]);
+    assert_int_equal(out[0].ticks_left, 2);
+    assert_ptr_equal(out[1].unit, &test_units[2]);
+    assert_int_equal(out[1].ticks_left, 8);
+    assert_int_equal(sim_cosched_snapshot(&q, out, 1), 1);
+
+    /* A UNIT that is overdue reports no ticks left, never a negative count. */
+    for (int i = 0; i < 4; i++)
+        sim_cosched_advance(&q);
+    assert_true(sim_cosched_ticks_left(&q, &test_units[1], &ticks));
+    assert_int_equal(ticks, 0);
+    sim_dispose_event_heap(q.heap);
+}
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -556,6 +693,11 @@ int main(void)
         cmocka_unit_test_setup(test_resize_shrink_limits, setup_units),
         cmocka_unit_test_setup(test_resize_keeps_fifo_order, setup_units),
         cmocka_unit_test_setup(test_heap_add_creates_and_grows, setup_units),
+        cmocka_unit_test_setup(test_cosched_empty_queue, setup_units),
+        cmocka_unit_test_setup(test_cosched_counts_ticks, setup_units),
+        cmocka_unit_test_setup(test_cosched_same_tick_keeps_order, setup_units),
+        cmocka_unit_test_setup(test_cosched_take_due_is_bounded, setup_units),
+        cmocka_unit_test_setup(test_cosched_remove_and_snapshot, setup_units),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

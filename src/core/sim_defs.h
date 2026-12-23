@@ -267,14 +267,6 @@ typedef uint32_t t_addr;
 
 #    define MATCH_CMD(ptr, cmd) ((NULL == (ptr)) || (!*(ptr)) || strncasecmp((ptr), (cmd), strlen(ptr)))
 
-/* End of Linked List/Queue value                           */
-/* Chosen for 2 reasons:                                    */
-/*     1 - to not be NULL, this allowing the NULL value to  */
-/*         indicate inclusion on a list                     */
-/* and                                                      */
-/*     2 - to not be a valid/possible pointer (alignment)   */
-#    define QUEUE_LIST_END ((UNIT *)1)
-
 /* Typedefs for principal structures */
 
 typedef struct DEVICE DEVICE;
@@ -408,7 +400,7 @@ typedef enum {
 */
 
 struct UNIT {
-    UNIT *next;                 /* next active */
+    UNIT *next;                 /* unused; the event queues no longer link UNITs */
     t_stat (*action)(UNIT *up); /* action routine */
     char *filename;             /* open file name */
     FILE *fileref;              /* file reference */

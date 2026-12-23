@@ -51,8 +51,7 @@ extern int32_t sim_asynch_inst_latency;
 
 #        if defined(SIM_ASYNCH_MUX)
 #            define AIO_CANCEL(uptr)                                                                                   \
-                if (((uptr)->dynflags & UNIT_TM_POLL) && !((uptr)->next) &&                                            \
-                    !sim_equeue_is_queued(uptr)) {                   \
+                if (((uptr)->dynflags & UNIT_TM_POLL) && !sim_equeue_is_queued(uptr)) {                              \
                     (uptr)->a_polling_now = false;                                                                     \
                     sim_tmxr_poll_count -= (uptr)->a_poll_waiter_count;                                                \
                     (uptr)->a_poll_waiter_count = 0;                                                                   \
