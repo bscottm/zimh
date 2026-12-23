@@ -5240,6 +5240,9 @@ if (flag) {
     sim_fprint_regex_support (st);
     fprintf (st, "\n        OS clock resolution: %dms", os_tick_size);
     fprintf (st, "\n        Time taken by msleep(1): %dms", os_ms_sleep_1);
+#if defined (SIM_ASYNCH_IO)                             /* only builds with threads place them on CPUs */
+    sim_fprint_cpu_affinity (st);
+#endif
     if (eth_version ())
         fprintf (st, "\n        Ethernet packet info: %s", eth_version());
 #if defined(_WIN32)

@@ -32,6 +32,8 @@
 
 #if !defined(SIM_THREADS_H)
 
+#    include <stdio.h>
+
 #    include "sim_platform.h"
 
 #    if defined(HAVE_PTHREADS)
@@ -239,6 +241,26 @@ typedef bool (*sim_cpu_claim_fn)(int cpu, void *ctx);
 extern void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool with_sdl,
                                      sim_cpu_claim_fn claim, void *ctx, sim_cpu_set_t *main_set,
                                      sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
+
+/* Can this host pin a thread to CPUs? Where it cannot (macOS only hints), the
+ * partition makes no claims and the sets are advisory. */
+extern bool sim_os_can_pin_threads(void);
+
+/* Write `set` to `buf` as a CPU list: "none", "2", "0-3,6". The result is always
+ * terminated, truncated if it does not fit. Returns its length. */
+extern size_t sim_cpu_set_format(const sim_cpu_set_t *set, char *buf, size_t size);
+
+/* Print the CPU affinity for SHOW VERSION: the host's CPUs, whether threads can
+ * be pinned, and the CPUs chosen for the main thread, the I/O threads and (if
+ * any) the SDL thread. Each line starts with a newline and eight spaces and
+ * the last has no newline, as the other SHOW VERSION lines. These are the
+ * assigned CPUs, not a readback from the OS. */
+extern void sim_fprint_cpu_affinity(FILE *st);
+
+/* The same, for the given values. sim_fprint_cpu_affinity passes it the host's. */
+extern void sim_fprint_cpu_partition(FILE *st, int cpu_count, bool can_pin, const sim_cpu_set_t *allowed,
+                                     const sim_cpu_set_t *main_set, const sim_cpu_set_t *io_set,
+                                     const sim_cpu_set_t *sdl_set);
 
 /* Upper-level CPU affinity functions */
 extern void sim_set_io_thread_affinity(void);

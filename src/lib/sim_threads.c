@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The ZIMH Project
 // SPDX-License-Identifier: MIT
 
+#include <stdio.h>
 #include <string.h>
 
 #include "sim_defs.h"
@@ -442,7 +443,82 @@ t_stat sim_os_get_cpu_partition(sim_cpu_set_t *main_set, sim_cpu_set_t *io_set, 
     return SCPE_OK;
 }
 
-//=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=
+bool sim_os_can_pin_threads(void)
+{
+#if defined(SIM_CAN_PIN_THREADS)
+    return true;
+#else
+    return false;
+#endif
+}
+
+size_t sim_cpu_set_format(const sim_cpu_set_t *set, char *buf, size_t size)
+{
+    size_t len = 0;
+    int cpu = 0;
+
+    if (size == 0)
+        return 0;
+    buf[0] = '\0';
+    if (sim_cpu_set_empty(set)) {
+        len = (size_t)snprintf(buf, size, "none");
+        return (len < size) ? len : size - 1;
+    }
+    while (cpu < SIM_MAX_CPUS) {
+        int last;
+        int n;
+
+        if (!(set->mask & ((uint64_t)1 << cpu))) {
+            cpu++;
+            continue;
+        }
+        for (last = cpu; last + 1 < SIM_MAX_CPUS && (set->mask & ((uint64_t)1 << (last + 1))); last++)
+            ;
+        if (last == cpu)
+            n = snprintf(buf + len, size - len, "%s%d", len ? "," : "", cpu);
+        else
+            n = snprintf(buf + len, size - len, "%s%d-%d", len ? "," : "", cpu, last);
+        if (n < 0 || (size_t)n >= size - len) /* truncated: keep what fits */
+            return strlen(buf);
+        len += (size_t)n;
+        cpu = last + 1;
+    }
+    return len;
+}
+
+void sim_fprint_cpu_partition(FILE *st, int cpu_count, bool can_pin, const sim_cpu_set_t *allowed,
+                              const sim_cpu_set_t *main_set, const sim_cpu_set_t *io_set,
+                              const sim_cpu_set_t *sdl_set)
+{
+    char list[256];
+
+    sim_cpu_set_format(allowed, list, sizeof(list));
+    fprintf(st, "\n        Host CPUs: %d (this process may use: %s)", cpu_count, list);
+    fprintf(st, "\n        Thread pinning: %s",
+            can_pin ? "supported" : "not supported on this host (the CPUs below are hints only)");
+    sim_cpu_set_format(main_set, list, sizeof(list));
+    fprintf(st, "\n        Main thread CPUs: %s", list);
+    sim_cpu_set_format(io_set, list, sizeof(list));
+    fprintf(st, "\n        I/O thread CPUs: %s", list);
+    if (!sim_cpu_set_empty(sdl_set)) {
+        sim_cpu_set_format(sdl_set, list, sizeof(list));
+        fprintf(st, "\n        SDL thread CPUs: %s", list);
+    }
+}
+
+void sim_fprint_cpu_affinity(FILE *st)
+{
+    sim_cpu_set_t allowed, main_set, io_set, sdl_set;
+
+    sim_cpu_set_zero(&allowed);
+    if (sim_os_get_process_affinity(&allowed) != SCPE_OK)
+        sim_cpu_set_zero(&allowed);
+    sim_os_get_cpu_partition(&main_set, &io_set, &sdl_set);
+    sim_fprint_cpu_partition(st, sim_os_get_cpu_count(), sim_os_can_pin_threads(), &allowed, &main_set, &io_set,
+                             &sdl_set);
+}
+
+//=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=
 // DRY utility functions:
 //=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=
 

@@ -8,6 +8,7 @@
 #include <cmocka.h>
 
 #include "sim_defs.h"
+#include "sim_tempfile.h"
 #include "sim_threads.h"
 
 /* Platform-specific includes for verification */
@@ -283,6 +284,106 @@ static void test_claim_cpu_is_exclusive(void **state)
     assert_true(sim_os_claim_cpu(61));
 }
 
+/* Format `mask` as a CPU list and return it from a static buffer. */
+static const char *cpu_list(uint64_t mask)
+{
+    static char buf[256];
+    sim_cpu_set_t set = {mask};
+
+    sim_cpu_set_format(&set, buf, sizeof(buf));
+    return buf;
+}
+
+/* CPU lists collapse runs into ranges and say "none" for an empty set. */
+static void test_cpu_set_format(void **state)
+{
+    char shortbuf[8];
+    sim_cpu_set_t set = {0x1ull | (1ull << 63)};
+
+    (void)state;
+
+    assert_string_equal(cpu_list(0), "none");
+    assert_string_equal(cpu_list(0x1), "0");
+    assert_string_equal(cpu_list(0x4), "2");
+    assert_string_equal(cpu_list(0x38), "3-5");
+    assert_string_equal(cpu_list(0x4F), "0-3,6");
+    assert_string_equal(cpu_list(0x55), "0,2,4,6");
+    assert_string_equal(cpu_list(~0ull), "0-63");
+    assert_string_equal(cpu_list(0x1ull | (1ull << 63)), "0,63");
+
+    /* A short buffer is truncated, terminated, and the length is what is there. */
+    assert_int_equal(sim_cpu_set_format(&set, shortbuf, 3), 2);
+    assert_string_equal(shortbuf, "0,");
+    assert_int_equal(sim_cpu_set_format(&set, shortbuf, 0), 0);
+    assert_int_equal(sim_cpu_set_format(&(sim_cpu_set_t){0}, shortbuf, 3), 2);
+    assert_string_equal(shortbuf, "no");
+}
+
+/* Read everything written to `st`; the caller frees it. */
+static char *read_back(FILE *st)
+{
+    char *text = calloc(1, 2048);
+    size_t n;
+
+    rewind(st);
+    n = fread(text, 1, 2047, st);
+    text[n] = '\0';
+    return text;
+}
+
+/* The SHOW VERSION lines name the host's CPUs, whether threads can be pinned,
+ * and each thread group's CPUs; SDL only appears if it has any. */
+static void test_fprint_cpu_partition(void **state)
+{
+    sim_cpu_set_t allowed = {0xFF}, main_set = {0x4}, io_set = {0x38}, sdl_set = {0x40};
+    FILE *st = sim_tmpfile();
+    char *text;
+
+    (void)state;
+    assert_non_null(st);
+
+    sim_fprint_cpu_partition(st, 8, true, &allowed, &main_set, &io_set, &sdl_set);
+    text = read_back(st);
+    assert_string_equal(text,
+                        "\n        Host CPUs: 8 (this process may use: 0-7)"
+                        "\n        Thread pinning: supported"
+                        "\n        Main thread CPUs: 2"
+                        "\n        I/O thread CPUs: 3-5"
+                        "\n        SDL thread CPUs: 6");
+    free(text);
+    fclose(st);
+
+    st = sim_tmpfile();
+    assert_non_null(st);
+    sdl_set.mask = 0;
+    sim_fprint_cpu_partition(st, 2, false, &allowed, &main_set, &(sim_cpu_set_t){0}, &sdl_set);
+    text = read_back(st);
+    assert_non_null(strstr(text, "not supported on this host"));
+    assert_non_null(strstr(text, "I/O thread CPUs: none"));
+    assert_null(strstr(text, "SDL"));
+    free(text);
+    fclose(st);
+}
+
+/* The host query prints the same lines, from the real partition. */
+static void test_fprint_cpu_affinity_reports_host(void **state)
+{
+    FILE *st = sim_tmpfile();
+    char *text;
+
+    (void)state;
+    assert_non_null(st);
+
+    sim_fprint_cpu_affinity(st);
+    text = read_back(st);
+    assert_true(strncmp(text, "\n        Host CPUs: ", 19) == 0);
+    assert_non_null(strstr(text, "\n        Thread pinning: "));
+    assert_non_null(strstr(text, "\n        Main thread CPUs: "));
+    assert_non_null(strstr(text, "\n        I/O thread CPUs: "));
+    assert_true(sim_os_can_pin_threads() == (strstr(text, "pinning: supported") != NULL));
+    free(text);
+    fclose(st);
+}
 /* Test group setup/teardown (if needed) */
 static int group_setup(void **state)
 {
@@ -305,7 +406,8 @@ int main(void)
         cmocka_unit_test(test_set_thread_name_repeated),      cmocka_unit_test(test_set_thread_name_whitespace),
         cmocka_unit_test(test_partition_main_cpu_is_claimed_and_excluded_from_io),
         cmocka_unit_test(test_partition_degenerate_cases),    cmocka_unit_test(test_partition_sdl_thread),
-        cmocka_unit_test(test_claim_cpu_is_exclusive),
+        cmocka_unit_test(test_claim_cpu_is_exclusive),        cmocka_unit_test(test_cpu_set_format),
+        cmocka_unit_test(test_fprint_cpu_partition),          cmocka_unit_test(test_fprint_cpu_affinity_reports_host),
     };
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);

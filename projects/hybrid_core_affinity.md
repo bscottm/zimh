@@ -56,3 +56,13 @@ core they land on.
    (`Test # 13, Subtest # 04, ICR is incorrect`) is not explained by the
    run limit. Retest after item 3 exists, with pinning on and off, on the
    Ubuntu pipeline.
+5. **Done.** Report the affinity. `SHOW VERSION` (and the debug-log header)
+   prints the host's CPUs, whether threads can be pinned, and the CPUs
+   assigned to the main, I/O and SDL threads, through
+   `sim_fprint_cpu_affinity()` in `src/lib/sim_threads.c`. Only builds with
+   asynchronous I/O print it, since only they place threads on CPUs. It reports
+   the assignment, not a readback from the OS (the pinning calls' results are
+   still ignored; reading back the calling thread's mask would verify it).
+   When the CPU class (performance or efficiency) is known for item 2, show it
+   here too, so a timing report says which kind of core ran the instruction
+   loop.
