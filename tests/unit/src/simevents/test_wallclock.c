@@ -169,7 +169,7 @@ static int setup_wallclock_fixture(void **state)
 
     assert_int_equal(sim_rtcn_init_unit_ticks(&fixture->clock_unit, 100, 0, 100), 100);
     sim_is_running = true;
-    sim_idle_rate_ms = 10;
+    sim_timer_set_idle_rate_ms(10);
     sim_wallclock_min_usec = SIM_WALLCLOCK_MIN_USEC_DEFAULT;
     assert_float_equal(sim_timer_inst_per_sec(), INST_PER_SEC, 0.001);
     measure_execution_rate();
@@ -680,7 +680,7 @@ static void test_shutdown_keeps_minimum_delay(void **state)
 
     (void)state;
 
-    sim_idle_rate_ms = 0;        /* queue even very short delays */
+    sim_timer_set_idle_rate_ms(0);        /* queue even very short delays */
     sim_wallclock_min_usec = 0.0;
     schedule_ok(uptr, 50.0); /* 0.5 instruction */
     sim_wallclock_shutdown();
@@ -697,7 +697,7 @@ static void test_shutdown_activates_overdue_event_immediately(void **state)
 
     (void)state;
 
-    sim_idle_rate_ms = 0;
+    sim_timer_set_idle_rate_ms(0);
     sim_wallclock_min_usec = 0.0;
     schedule_ok(uptr, 20000.0);         /* due 200 instructions from now */
     sim_burst_consume(2000); /* ...but 2000 have executed */

@@ -167,7 +167,7 @@ static double sim_inst_per_sec_last = 0; /* shadow value when at sim> prompt */
 static uint32_t sim_stop_time = 0;       /* time when sim_stop_timer_services was called */
 double sim_time_at_sim_prompt = 0;       /* time spent processing commands from sim> prompt */
 
-uint32_t sim_idle_rate_ms = 0;           /* Minimum Sleep time */
+static uint32_t sim_idle_rate_ms = 0;    /* Minimum Sleep time */
 static uint32_t sim_os_sleep_min_ms = 0;
 static uint32_t sim_os_sleep_inc_ms = 0;
 static uint32_t sim_os_clock_resoluton_ms = 0;
@@ -2496,6 +2496,21 @@ void sim_stop_timer_services(void)
     sim_inst_per_sec_last = sim_timer_inst_per_sec(); /* Save execution rate for display */
     sim_stop_time = sim_os_msec();                    /* record when execution stopped */
     sim_wallclock_shutdown();
+}
+
+/* The host's minimum sleep interval in milliseconds, 0 until it is measured
+   (or when the host cannot sleep for a useful time). */
+
+uint32_t sim_timer_idle_rate_ms(void)
+{
+    return sim_idle_rate_ms;
+}
+
+/* Override the minimum sleep interval; used by tests to pin the host. */
+
+void sim_timer_set_idle_rate_ms(uint32_t ms)
+{
+    sim_idle_rate_ms = ms;
 }
 
 /* Instruction Execution rate. */

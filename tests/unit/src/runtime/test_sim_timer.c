@@ -468,6 +468,11 @@ static void test_sim_timer_default_query_helpers_are_stable(void **state)
        caller that divides by it gets the uncalibrated assumption instead. */
     assert_float_equal(sim_timer_inst_per_sec(), 0.0, 0.0);
     assert_float_equal(sim_timer_inst_per_sec_assumed(), (double)SIM_INITIAL_IPS, 0.0);
+    /* The host sleep interval is read and overridden through accessors. */
+    sim_timer_set_idle_rate_ms(7);
+    assert_int_equal(sim_timer_idle_rate_ms(), 7);
+    sim_timer_set_idle_rate_ms(0);
+    assert_int_equal(sim_timer_idle_rate_ms(), 0);
 }
 
 /* Verify sim_os_msec uses the shared clock wrapper and ms conversion. */

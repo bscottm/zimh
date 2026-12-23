@@ -110,6 +110,8 @@ t_stat sim_clock_coschedule (UNIT *uptr, int32_t interval);
 t_stat sim_clock_coschedule_abs (UNIT *uptr, int32_t interval);
 t_stat sim_clock_coschedule_tmr (UNIT *uptr, int32_t tmr, int32_t ticks);
 t_stat sim_clock_coschedule_tmr_abs (UNIT *uptr, int32_t tmr, int32_t ticks);
+uint32_t sim_timer_idle_rate_ms (void);        /* minimum host sleep time, 0 if unknown */
+void sim_timer_set_idle_rate_ms (uint32_t ms); /* override it (tests) */
 double sim_timer_inst_per_sec (void);          /* 0 if no rate is known yet */
 double sim_timer_inst_per_sec_assumed (void);  /* never 0: assumes SIM_INITIAL_IPS if unknown */
 void sim_timer_precalibrate_execution_rate (void);
@@ -127,7 +129,6 @@ double sim_host_speed_factor (void);
 const char *sim_timer_format_hms(time_t when, char *buf, size_t size);
 
 extern bool sim_idle_enab;                          /* idle enabled flag */
-extern uint32_t sim_idle_rate_ms;                   /* minimum host sleep time */
 extern DEVICE sim_timer_dev;
 extern UNIT * volatile sim_clock_cosched_queue[SIM_NTIMERS+1];
 extern const bool rtc_avail;
