@@ -274,6 +274,36 @@ static void test_partition_sdl_thread(void **state)
     assert_int_equal(io_set.mask, 0x2);
 }
 
+/* The I/O threads get at most SIM_IO_CPUS_MAX CPUs, the ones that follow the
+ * main CPU around the ring, so simulators started together get different ones. */
+static void test_partition_caps_io_cpus(void **state)
+{
+    sim_cpu_set_t main_set, io_set, sdl_set;
+
+    (void)state;
+
+    choose(0xFFFF, 0, false, 0, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x1);
+    assert_int_equal(io_set.mask, 0x1E); /* 1-4 */
+
+    choose(0xFFFF, 10, false, 0, &main_set, &io_set, &sdl_set);
+    assert_int_equal(main_set.mask, 0x400);
+    assert_int_equal(io_set.mask, 0x7800); /* 11-14 */
+
+    choose(0xFFFF, 14, false, 0, &main_set, &io_set, &sdl_set); /* wraps */
+    assert_int_equal(main_set.mask, 0x4000);
+    assert_int_equal(io_set.mask, 0x8007); /* 15, 0-2 */
+
+    choose(0xFFFF, 0, true, 0, &main_set, &io_set, &sdl_set); /* SDL's CPU is skipped */
+    assert_int_equal(main_set.mask, 0x1);
+    assert_int_equal(sdl_set.mask, 0x2);
+    assert_int_equal(io_set.mask, 0x3C); /* 2-5 */
+
+    choose(0x1F, 0, false, 0, &main_set, &io_set, &sdl_set); /* main plus exactly the cap: all of them */
+    assert_int_equal(io_set.mask, 0x1E);
+    choose(0x3F, 0, false, 0, &main_set, &io_set, &sdl_set); /* one more CPU than the cap: it is left out */
+    assert_int_equal(io_set.mask, 0x1E);
+}
 /* A CPU can be claimed once; a second claim (as by another process) fails. */
 static void test_claim_cpu_is_exclusive(void **state)
 {
@@ -346,10 +376,10 @@ static void test_fprint_cpu_partition(void **state)
     text = read_back(st);
     assert_string_equal(text,
                         "\n        Host CPUs: 8 (this process may use: 0-7)"
-                        "\n        Thread pinning: supported"
-                        "\n        Main thread CPUs: 2"
-                        "\n        I/O thread CPUs: 3-5"
-                        "\n        SDL thread CPUs: 6");
+                        "\n            Thread pinning: supported"
+                        "\n            Simulator thread CPU: 2"
+                        "\n            I/O thread CPUs: 3-5"
+                        "\n            SDL thread CPU: 6");
     free(text);
     fclose(st);
 
@@ -377,9 +407,9 @@ static void test_fprint_cpu_affinity_reports_host(void **state)
     sim_fprint_cpu_affinity(st);
     text = read_back(st);
     assert_true(strncmp(text, "\n        Host CPUs: ", 19) == 0);
-    assert_non_null(strstr(text, "\n        Thread pinning: "));
-    assert_non_null(strstr(text, "\n        Main thread CPUs: "));
-    assert_non_null(strstr(text, "\n        I/O thread CPUs: "));
+    assert_non_null(strstr(text, "\n            Thread pinning: "));
+    assert_non_null(strstr(text, "\n            Simulator thread CPU: "));
+    assert_non_null(strstr(text, "\n            I/O thread CPUs: "));
     assert_true(sim_os_can_pin_threads() == (strstr(text, "pinning: supported") != NULL));
     free(text);
     fclose(st);
@@ -406,7 +436,8 @@ int main(void)
         cmocka_unit_test(test_set_thread_name_repeated),      cmocka_unit_test(test_set_thread_name_whitespace),
         cmocka_unit_test(test_partition_main_cpu_is_claimed_and_excluded_from_io),
         cmocka_unit_test(test_partition_degenerate_cases),    cmocka_unit_test(test_partition_sdl_thread),
-        cmocka_unit_test(test_claim_cpu_is_exclusive),        cmocka_unit_test(test_cpu_set_format),
+        cmocka_unit_test(test_claim_cpu_is_exclusive),        cmocka_unit_test(test_partition_caps_io_cpus),
+        cmocka_unit_test(test_cpu_set_format),
         cmocka_unit_test(test_fprint_cpu_partition),          cmocka_unit_test(test_fprint_cpu_affinity_reports_host),
     };
 

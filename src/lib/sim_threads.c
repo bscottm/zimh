@@ -352,8 +352,6 @@ void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool
         return;
     }
 
-    *io_set = *allowed;
-    io_set->mask &= ~main_set->mask;
     if (with_sdl) {
         if (n == 2) {
             /* Not enough CPUs to isolate all three. SDL shares with the
@@ -363,15 +361,30 @@ void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool
             sim_cpu_set_add(sdl_set, main_cpu);
         } else {
             /* The lowest CPU that is not the main one */
-            const uint64_t others = io_set->mask;
-            const uint64_t lowest = others & (~others + 1);
+            const uint64_t others = allowed->mask & ~main_set->mask;
 
-            sdl_set->mask = lowest;
-            io_set->mask &= ~lowest;
+            sdl_set->mask = others & (~others + 1);
+        }
+    }
+
+    /* The I/O threads mostly wait for I/O, so a few CPUs serve them all.
+     * Take them from the ring after the main CPU, so that simulators started
+     * together, which start the ring at different places, get different I/O
+     * CPUs, and skip the SDL thread's. */
+    int main_index = 0;
+    int io_count = 0;
+
+    while (cpus[main_index] != main_cpu)
+        main_index++;
+    for (int k = 1; k < n && io_count < SIM_IO_CPUS_MAX; k++) {
+        const int cpu = cpus[(main_index + k) % n];
+
+        if (!(sdl_set->mask & ((uint64_t)1 << cpu))) {
+            sim_cpu_set_add(io_set, cpu);
+            io_count++;
         }
     }
 }
-
 #if defined(_WIN32) || defined(__linux__) || defined(__FreeBSD__)
 #    define SIM_CAN_PIN_THREADS 1
 
@@ -494,15 +507,15 @@ void sim_fprint_cpu_partition(FILE *st, int cpu_count, bool can_pin, const sim_c
 
     sim_cpu_set_format(allowed, list, sizeof(list));
     fprintf(st, "\n        Host CPUs: %d (this process may use: %s)", cpu_count, list);
-    fprintf(st, "\n        Thread pinning: %s",
+    fprintf(st, "\n            Thread pinning: %s",
             can_pin ? "supported" : "not supported on this host (the CPUs below are hints only)");
     sim_cpu_set_format(main_set, list, sizeof(list));
-    fprintf(st, "\n        Main thread CPUs: %s", list);
+    fprintf(st, "\n            Simulator thread CPU: %s", list);
     sim_cpu_set_format(io_set, list, sizeof(list));
-    fprintf(st, "\n        I/O thread CPUs: %s", list);
+    fprintf(st, "\n            I/O thread CPUs: %s", list);
     if (!sim_cpu_set_empty(sdl_set)) {
         sim_cpu_set_format(sdl_set, list, sizeof(list));
-        fprintf(st, "\n        SDL thread CPUs: %s", list);
+        fprintf(st, "\n            SDL thread CPU: %s", list);
     }
 }
 

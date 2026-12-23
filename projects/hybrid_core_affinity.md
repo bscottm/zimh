@@ -66,3 +66,11 @@ core they land on.
    When the CPU class (performance or efficiency) is known for item 2, show it
    here too, so a timing report says which kind of core ran the instruction
    loop.
+6. **Done.** Cap the I/O threads at `SIM_IO_CPUS_MAX` (4) CPUs. They mostly
+   wait for I/O, and the old set (every allowed CPU but the main and SDL ones)
+   let one simulator's I/O threads run on another's instruction-loop CPU. The
+   CPUs are taken from the ring after the main CPU, so simulators started
+   together get different ones. Still open: skip CPUs that another simulator
+   has claimed as its main CPU. That needs a read-only test in the claim code
+   (today it can only try to claim and hold), and the choice should also avoid
+   the main CPU's SMT siblings (item 2).

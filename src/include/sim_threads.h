@@ -230,14 +230,21 @@ extern bool sim_os_claim_cpu(int cpu);
 /* Callback for sim_cpu_partition_choose: try to claim `cpu`. */
 typedef bool (*sim_cpu_claim_fn)(int cpu, void *ctx);
 
+/* The most CPUs the I/O threads are given. They mostly wait for I/O, so a few
+ * serve them all, and the rest are left to the instruction loops of other
+ * simulators and the host. */
+#    define SIM_IO_CPUS_MAX 4
+
 /* Divide the `allowed` CPUs between the instruction loop (main), the I/O
  * threads and, if `with_sdl`, the SDL thread. The main CPU is the first one
  * that `claim` accepts, trying the allowed CPUs in order from the `start`th
  * (so simulators started together spread out instead of all taking the
- * lowest). I/O threads get the other CPUs, never the main one unless it is
- * the only one. If every CPU is already claimed there is nothing to be
- * dedicated, and all three sets are the whole allowed set. Unused sets are
- * left empty. */
+ * lowest). The SDL thread gets the lowest other CPU (or shares the main one if
+ * there are only two). The I/O threads get up to SIM_IO_CPUS_MAX of the CPUs
+ * that follow the main one in that order, never the main or SDL ones, unless
+ * the main CPU is the only one. If every CPU is already claimed there is
+ * nothing to be dedicated, and all three sets are the whole allowed set.
+ * Unused sets are left empty. */
 extern void sim_cpu_partition_choose(const sim_cpu_set_t *allowed, unsigned start, bool with_sdl,
                                      sim_cpu_claim_fn claim, void *ctx, sim_cpu_set_t *main_set,
                                      sim_cpu_set_t *io_set, sim_cpu_set_t *sdl_set);
