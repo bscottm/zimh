@@ -308,9 +308,41 @@ static void test_concurrent_post_and_run(void **state)
     assert_int_equal((int)sim_eventq_count(), 0);
 }
 
+/* The latency in instructions is the rate times the latency in ns, held
+ * between the minimum and INT32_MAX. Zero, negative and overflowing inputs
+ * must neither wrap nor drop the cap below the minimum. */
+static void test_interrupt_latency_is_clamped(void **state)
+{
+    static const struct {
+        double ips;
+        int32_t latency_ns;
+        int32_t expected;
+    } cases[] = {
+        { 5.0e6, 4000, 20 },               /* typical 5 MIPS: 20 */
+        { 100.0e6, 4000, 400 },            /* a faster host */
+        { 3.0e9, 4000, 12000 },            /* beyond a 32-bit rate */
+        { 0.0, 4000, AIO_MIN_INST_LATENCY },  /* no rate known */
+        { 1.0e6, 4000, AIO_MIN_INST_LATENCY }, /* below the minimum */
+        { 5.0e6, 0, AIO_MIN_INST_LATENCY },    /* no latency */
+        { 5.0e6, -4000, AIO_MIN_INST_LATENCY },/* negative latency */
+        { -5.0e6, 4000, AIO_MIN_INST_LATENCY },/* negative rate */
+        { 1.0e18, 4000, INT32_MAX },       /* overflows int32_t */
+    };
+    const int32_t saved = sim_asynch_latency;
+
+    (void)state;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        sim_asynch_latency = cases[i].latency_ns;
+        aio_set_interrupt_latency(cases[i].ips);
+        assert_int_equal(sim_asynch_inst_latency, cases[i].expected);
+    }
+    sim_asynch_latency = saved;
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup(test_interrupt_latency_is_clamped, setup_aio_fixture),
         cmocka_unit_test_setup(test_posted_unit_is_queued_and_runs_once, setup_aio_fixture),
         cmocka_unit_test_setup(test_short_delays_run_in_post_order, setup_aio_fixture),
         cmocka_unit_test_setup(test_notbefore_post_is_not_shortened, setup_aio_fixture),

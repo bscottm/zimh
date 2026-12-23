@@ -125,17 +125,30 @@ static inline bool aio_main_thread()
 #    endif
 }
 
-/* Update the instruction latency penalty from the simulator's instructions/sec. */
-static inline void aio_set_interrupt_latency(uint32_t instpersec)
+/* The shortest instruction latency (the burst cap once another thread has
+ * posted): the default for a 5 MIPS simulator. A smaller cap would run the
+ * event queue after almost every instruction. */
+#    define AIO_MIN_INST_LATENCY 20
+
+/* Update the instruction latency from the simulator's instructions/sec: the
+ * number of instructions that run in sim_asynch_latency nanoseconds. The
+ * result is held between AIO_MIN_INST_LATENCY and INT32_MAX, so a zero,
+ * negative or unknown rate (or latency) gives the minimum and a huge one does
+ * not overflow. The product is formed in double, so a fast host cannot wrap
+ * a 32-bit rate. */
+static inline void aio_set_interrupt_latency(double instpersec)
 {
 #    if defined(SIM_ASYNCH_IO)
-    uintmax_t ips = (uintmax_t)instpersec;
-    uintmax_t latency = (uintmax_t)sim_asynch_latency;
-    const uintmax_t nsec_to_cycles = 1000000000;
-    
-    sim_asynch_inst_latency = (int32_t)((ips * latency) / nsec_to_cycles);
-    if (sim_asynch_inst_latency == 0)
-        sim_asynch_inst_latency = 1;
+    double cap = instpersec * (double)sim_asynch_latency / 1.0e9;
+
+    if (!(cap >= (double)AIO_MIN_INST_LATENCY)) /* also catches NaN */
+        sim_asynch_inst_latency = AIO_MIN_INST_LATENCY;
+    else if (cap >= (double)INT32_MAX)
+        sim_asynch_inst_latency = INT32_MAX;
+    else
+        sim_asynch_inst_latency = (int32_t)cap;
+#    else
+    (void)instpersec;
 #    endif
 }
 

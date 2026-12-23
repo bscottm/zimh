@@ -252,7 +252,6 @@ static t_stat tmr_svc(UNIT *uptr)
         sim_debug(TMR_DB_INT, &tmr_dev, "tmr_svc() - INT=1\n");
     } else
         tmr_int = 0;
-    aio_set_interrupt_latency(tmr_poll * clk_tps); /* set interrrupt latency */
     return SCPE_OK;
 }
 

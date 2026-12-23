@@ -838,7 +838,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         if ((itmr != tmr) && (irtc->hz != 0))
             irtc->currd = (rtc->currd * ticksper) / irtc->hz;
     }
-    aio_set_interrupt_latency(rtc->currd * ticksper); /* set interrupt latency */
+    aio_set_interrupt_latency((double)rtc->currd * (double)ticksper); /* set interrupt latency */
     return rtc->currd;
 }
 

@@ -74,7 +74,6 @@ void vax_clk_tick(UNIT *uptr)
     sim_activate_after(uptr, 1000000 / clk_tps);   /* reactivate unit */
     tmr_poll = t;                                  /* set tmr poll */
     tmxr_poll = t * TMXR_MULT;                     /* set mux poll */
-    aio_set_interrupt_latency(tmr_poll * clk_tps); /* set interrrupt latency */
 }
 
 void vax_clk_start(UNIT *uptr)
