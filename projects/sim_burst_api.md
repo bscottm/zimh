@@ -129,20 +129,24 @@ catch-up, `update_sim_time()` accounting, `sim_idle()`, and each idiom above.
 
 ## Related cleanups found while doing the wallclock work
 
-- `sim_timer_inst_per_sec()` returns 0 before any clock is calibrated. Callers
-  such as the wallclock poll then compute a zero-instruction delay and rearm
-  at the minimum of one instruction. Consider a documented fallback rate.
-- `sim_idle_rate_ms` was a file-static in `sim_timer.c`; it is now exported
-  from `sim_timer.h` but still a bare global. It should be exposed through
-  an accessor or move with the timer state.
+- **Done.** `sim_timer_inst_per_sec()` still returns 0 before any clock is
+  calibrated, because the terminal multiplexer and expect code read 0 as
+  "do not pace". Callers that divide use `sim_timer_inst_per_sec_assumed()`,
+  which falls back to `SIM_INITIAL_IPS` and is never 0.
+- **Done.** `sim_idle_rate_ms` is now private to `sim_timer.c`; readers use
+  `sim_timer_idle_rate_ms()` and tests pin it with
+  `sim_timer_set_idle_rate_ms()`.
 - **Done.** `aio_set_interrupt_latency()` (`src/include/sim_aio.h`) now
   computes in `double` and clamps the cap between `AIO_MIN_INST_LATENCY`
   (20) and `INT32_MAX`; zero, negative, NaN and overflowing inputs no longer
   wrap or drop the cap to one instruction. The callers pass a `double`
   rate, and the duplicate VAX calls (second writers of the global that
   `sim_rtcn_calb` already sets) are removed. `test_sim_aio.c` has a table
-  of typical, zero, negative and overflowing cases. Still open: taking the
-  rate from `sim_timer_inst_per_sec()` rather than a parameter.
+  of typical, zero, negative and overflowing cases. The rate stays a
+  parameter: its one caller, `sim_rtcn_calb`, passes the rate of the clock
+  it just calibrated, which is the right source at that point.
 - `sim_timer_activate_after()` mixes unit-mapping, long-delay
   coscheduling, and queue placement in one 120-line function. It would be
-  easier to test split into those three steps.
+  easier to test split into those three steps. Deferred until the
+  coscheduled-clock heap lands (`projects/clock_queue_heap.md`), which
+  rewrites the coscheduling step; splitting first would be done twice.

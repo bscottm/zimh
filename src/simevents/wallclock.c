@@ -68,7 +68,7 @@ double sim_wallclock_min_usec = SIM_WALLCLOCK_MIN_USEC_DEFAULT;
  * larger of sim_wallclock_min_usec and the host's minimum sleep interval. */
 static double wallclock_min_usec(void)
 {
-    double sleep_usec = sim_idle_rate_ms * 1000.0;
+    double sleep_usec = sim_timer_idle_rate_ms() * 1000.0;
 
     return (sleep_usec > sim_wallclock_min_usec) ? sleep_usec : sim_wallclock_min_usec;
 }
@@ -78,7 +78,7 @@ static double wallclock_min_usec(void)
  * finished by counting instructions. */
 static double lookahead_secs(void)
 {
-    return ((double)sim_idle_rate_ms) * 0.0005;
+    return ((double)sim_timer_idle_rate_ms()) * 0.0005;
 }
 
 /* The poll UNIT waits a number of instructions, so it needs the rate at which
