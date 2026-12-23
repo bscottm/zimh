@@ -308,9 +308,43 @@ static void test_concurrent_post_and_run(void **state)
     assert_int_equal((int)sim_eventq_count(), 0);
 }
 
+/* The latency in instructions is the rate times the latency in ns, held
+ * between the minimum and INT32_MAX. Zero, negative and overflowing inputs
+ * must neither wrap nor drop the cap below the minimum. */
+static void test_interrupt_latency_is_clamped(void **state)
+{
+    static const struct {
+        uint64_t ips;
+        int32_t latency_ns;
+        int32_t expected;
+    } cases[] = {
+        { 5000000, 4000, 20 },                /* typical 5 MIPS: 20 */
+        { 100000000, 4000, 400 },             /* a faster host */
+        { 3000000000u, 4000, 12000 },         /* beyond a 32-bit rate */
+        { 0, 4000, AIO_MIN_INST_LATENCY },    /* no rate known */
+        { 1000000, 4000, AIO_MIN_INST_LATENCY }, /* below the minimum */
+        { 5000000, 0, AIO_MIN_INST_LATENCY },    /* no latency */
+        { 5000000, -4000, AIO_MIN_INST_LATENCY }, /* negative latency */
+        { 1000000000000000000u, 4000, INT32_MAX }, /* overflows int32_t */
+        { UINT64_MAX / 4000, 4000, INT32_MAX },   /* largest exact product */
+        { UINT64_MAX / 4000 + 1, 4000, INT32_MAX }, /* product overflows */
+        { UINT64_MAX, INT32_MAX, INT32_MAX },     /* both at their limits */
+    };
+    const int32_t saved = sim_asynch_latency;
+
+    (void)state;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        sim_asynch_latency = cases[i].latency_ns;
+        aio_set_interrupt_latency(cases[i].ips);
+        assert_int_equal(sim_asynch_inst_latency, cases[i].expected);
+    }
+    sim_asynch_latency = saved;
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup(test_interrupt_latency_is_clamped, setup_aio_fixture),
         cmocka_unit_test_setup(test_posted_unit_is_queued_and_runs_once, setup_aio_fixture),
         cmocka_unit_test_setup(test_short_delays_run_in_post_order, setup_aio_fixture),
         cmocka_unit_test_setup(test_notbefore_post_is_not_shortened, setup_aio_fixture),
