@@ -429,8 +429,9 @@ int sim_timer_deadline_msec(struct timespec *deadline, uint_t msec)
 
 static bool _rtcn_tick_catchup_check(RTC *rtc, int32_t time);
 static void _rtcn_configure_calibrated_clock(int32_t newtmr);
-static bool _sim_coschedule_cancel(UNIT *uptr);
 static void _sim_timer_adjust_cal(void);
+static bool cosched_cancel(UNIT *uptr);
+static void cosched_migrate(RTC *rtc, double usecs_adjust);
 t_stat sim_timer_show_idle_mode(FILE *st, UNIT *uptr, int32_t val, const void *desc);
 
 /* OS independent clock calibration package */
@@ -905,10 +906,8 @@ bool sim_timer_init(void)
         rtc->timer_unit = &sim_timer_units[tmr];
         rtc->timer_unit->action = &sim_timer_tick_svc;
         rtc->timer_unit->flags = UNIT_DIS | UNIT_IDLE;
-        if (rtc->clock_cosched_queue)
-            while (rtc->clock_cosched_queue != QUEUE_LIST_END)
-                sim_cancel(rtc->clock_cosched_queue);
-        rtc->clock_cosched_queue = QUEUE_LIST_END;
+        for (UNIT *cptr; (cptr = sim_cosched_head(&rtc->cosched)) != NULL;)
+            (void)cosched_cancel(cptr);
     }
     sim_stop_unit.action = &sim_timer_stop_svc;
     SIM_INTERNAL_UNIT.flags = UNIT_IDLE;
@@ -1126,28 +1125,31 @@ t_stat sim_show_clock_queues(FILE *st, DEVICE *dptr, UNIT *uptr, int32_t flag, c
 
         if (rtc->clock_unit == NULL)
             continue;
-        if (rtc->clock_cosched_queue != QUEUE_LIST_END) {
-            int32_t accum;
+        size_t count = sim_cosched_count(&rtc->cosched);
+
+        if (count != 0) {
+            SIM_COSCHED_ENTRY *entries = calloc(count, sizeof(*entries));
+            size_t n = (entries != NULL) ? sim_cosched_snapshot(&rtc->cosched, entries, count) : 0;
 
             fprintf(st, "%s #%d clock (%s) co-schedule event queue status\n", sim_name, tmr,
                     sim_uname(rtc->clock_unit));
-            accum = 0;
-            for (uptr = rtc->clock_cosched_queue; uptr != QUEUE_LIST_END; uptr = uptr->next) {
+            for (size_t i = 0; i < n; i++) {
+                uptr = entries[i].unit;
                 if ((dptr = find_dev_from_unit(uptr)) != NULL) {
                     fprintf(st, "  %s", sim_dname(dptr));
                     if (dptr->numunits > 1)
                         fprintf(st, " unit %d", (int32_t)(uptr - dptr->units));
                 } else
                     fprintf(st, "  Unknown");
-                if (accum == 0)
+                if (entries[i].ticks_left <= 1)
                     fprintf(st, " on next tick");
                 else
-                    fprintf(st, " after %d tick%s", accum, (accum > 1) ? "s" : "");
+                    fprintf(st, " after %d ticks", entries[i].ticks_left);
                 if (uptr->usecs_remaining)
                     fprintf(st, " plus %.0f usecs", uptr->usecs_remaining);
                 fprintf(st, "\n");
-                accum = accum + uptr->time;
             }
+            free(entries);
         }
     }
 
@@ -2019,17 +2021,14 @@ t_stat sim_timer_tick_svc(UNIT *uptr)
      * non-success status, while co-schedule activities might, so they are
      * queued to run from sim_process_event
      */
-    sim_debug(DBG_QUE, &sim_timer_dev, "sim_timer_tick_svc(tmr=%d) - scheduling %s - cosched interval: %d\n", tmr,
-              sim_uname(rtc->clock_unit), rtc->cosched_interval);
+    sim_debug(DBG_QUE, &sim_timer_dev, "sim_timer_tick_svc(tmr=%d) - scheduling %s - %u coscheduled\n", tmr,
+              sim_uname(rtc->clock_unit), (unsigned)sim_cosched_count(&rtc->cosched));
     if (rtc->clock_unit->action == NULL)
         return SCPE_IERR;
     stat = rtc->clock_unit->action(rtc->clock_unit);
-    --rtc->cosched_interval; /* Countdown ticks */
-    if (rtc->clock_cosched_queue != QUEUE_LIST_END)
-        rtc->clock_cosched_queue->time = rtc->cosched_interval;
-    if ((stat == SCPE_OK) && (rtc->cosched_interval <= 0) && (rtc->clock_cosched_queue != QUEUE_LIST_END)) {
-        UNIT *sptr = rtc->clock_cosched_queue;
-        UNIT *cptr = QUEUE_LIST_END;
+    sim_cosched_advance(&rtc->cosched); /* This tick is complete */
+    if ((stat == SCPE_OK) && sim_cosched_has_due(&rtc->cosched)) {
+        UNIT *cptr;
 
         if (rtc->clock_catchup_eligible) { /* calibration started? */
             struct timespec now;
@@ -2041,40 +2040,42 @@ t_stat sim_timer_tick_svc(UNIT *uptr)
             if (fabs(skew) > fabs(rtc->clock_skew_max))
                 rtc->clock_skew_max = skew;
         }
-        /* Gather any queued events which are scheduled for right now */
-        do {
-            cptr = rtc->clock_cosched_queue;
-            rtc->clock_cosched_queue = cptr->next;
-            if (rtc->clock_cosched_queue != QUEUE_LIST_END) {
-                rtc->clock_cosched_queue->time += rtc->cosched_interval;
-                rtc->cosched_interval = rtc->clock_cosched_queue->time;
-            } else
-                rtc->cosched_interval = 0;
-        } while ((rtc->cosched_interval <= 0) && (rtc->clock_cosched_queue != QUEUE_LIST_END));
-        if (cptr != QUEUE_LIST_END)
-            cptr->next = QUEUE_LIST_END;
-        /* Now dispatch that list (in order). */
-        while (sptr != QUEUE_LIST_END) {
-            cptr = sptr;
-            sptr = sptr->next;
-            cptr->next = NULL;
-            cptr->cancel = NULL;
-            cptr->time = 0;
+        /* Take every unit that is due before running any of them: running one
+           may coschedule it again, and it then waits for the next tick. */
+        UNIT *due_buf[8];
+        UNIT **due = due_buf;
+        size_t due_max = sim_cosched_count(&rtc->cosched);
+        size_t n_due;
+
+        if (due_max > 8) {
+            due = malloc(due_max * sizeof(*due));
+            if (due == NULL) { /* the rest are taken on the next tick */
+                due = due_buf;
+                due_max = 8;
+            }
+        } else
+            due_max = 8;
+        n_due = sim_cosched_take_due(&rtc->cosched, due, due_max);
+        for (size_t i = 0; i < n_due; i++) {
+            cptr = due[i];
             if (cptr->usecs_remaining) {
-                sim_debug(DBG_QUE, &sim_timer_dev, "Rescheduling %s after %.0f usecs %s%s\n", sim_uname(cptr),
-                          cptr->usecs_remaining, (sptr != QUEUE_LIST_END) ? "- next: " : "",
-                          (sptr != QUEUE_LIST_END) ? sim_uname(sptr) : "");
+                sim_debug(DBG_QUE, &sim_timer_dev, "Rescheduling %s after %.0f usecs\n", sim_uname(cptr),
+                          cptr->usecs_remaining);
                 stat = sim_timer_activate_after(cptr, cptr->usecs_remaining);
             } else {
-                sim_debug(DBG_QUE, &sim_timer_dev, "Activating %s now %s%s\n", sim_uname(cptr),
-                          (sptr != QUEUE_LIST_END) ? "- next: " : "", (sptr != QUEUE_LIST_END) ? sim_uname(sptr) : "");
+                sim_debug(DBG_QUE, &sim_timer_dev, "Activating %s now\n", sim_uname(cptr));
                 stat = _sim_activate(cptr, 0);
             }
             if (stat != SCPE_OK) {
                 sim_debug(DBG_QUE, &sim_timer_dev, "Activating %s failed: %s\n", sim_uname(cptr), sim_error_text(stat));
+                /* put the ones not yet run back, due on the next tick */
+                for (size_t j = i + 1; j < n_due; j++)
+                    sim_cosched_add(&rtc->cosched, due[j], 0);
                 break;
             }
         }
+        if (due != due_buf)
+            free(due);
     }
     return stat;
 }
@@ -2312,14 +2313,7 @@ static void _rtcn_configure_calibrated_clock(int32_t newtmr)
                     /* appropriately. */
                     /* temporarily restore prior hz to get correct remaining time */
                     crtc->hz = crtc->last_hz;
-                    while (crtc->clock_cosched_queue != QUEUE_LIST_END) {
-                        UNIT *uptr = crtc->clock_cosched_queue;
-                        double usecs_remaining = sim_timer_activate_time_usecs(uptr) - 1;
-
-                        _sim_coschedule_cancel(uptr);
-                        _sim_activate(uptr, 1);
-                        uptr->usecs_remaining = usecs_remaining;
-                    }
+                    cosched_migrate(crtc, -1.0);
                     crtc->hz = 0; /* back to 0 */
                     if (crtc->clock_unit)
                         sim_cancel(crtc->clock_unit);
@@ -2362,14 +2356,7 @@ static void _rtcn_configure_calibrated_clock(int32_t newtmr)
                 /* appropriately. */
                 /* temporarily restore prior hz to get correct remaining time */
                 crtc->hz = crtc->last_hz;
-                while (crtc->clock_cosched_queue != QUEUE_LIST_END) {
-                    UNIT *uptr = crtc->clock_cosched_queue;
-                    double usecs_remaining = sim_timer_activate_time_usecs(uptr) - 1;
-
-                    _sim_coschedule_cancel(uptr);
-                    _sim_activate(uptr, 1);
-                    uptr->usecs_remaining = usecs_remaining;
-                }
+                cosched_migrate(crtc, -1.0);
                 crtc->hz = 0; /* back to 0 */
             }
             sim_debug(
@@ -2450,7 +2437,6 @@ void sim_stop_timer_services(void)
         sim_burst_expire();     /* No catching up after stopping; time is kept */
 
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        int32_t accum;
         RTC *rtc = &rtcs[tmr];
 
         if (rtc->clock_unit) {
@@ -2467,15 +2453,12 @@ void sim_stop_timer_services(void)
             /* scheduled to fire at the same time as the related */
             /* clock unit is to fire with excess time reflected in */
             /* the unit usecs_remaining value */
-            accum = rtc->cosched_interval;
-            while (rtc->clock_cosched_queue != QUEUE_LIST_END) {
-                UNIT *cptr = rtc->clock_cosched_queue;
+            for (UNIT *cptr; (cptr = sim_cosched_head(&rtc->cosched)) != NULL;) {
                 double usecs_remaining = cptr->usecs_remaining;
+                int32_t accum = 0; /* ticks until it was due */
 
-                rtc->clock_cosched_queue = cptr->next;
-                cptr->next = NULL;
-                cptr->cancel = NULL;
-                accum += cptr->time;
+                (void)sim_cosched_ticks_left(&rtc->cosched, cptr, &accum);
+                (void)sim_cosched_remove(&rtc->cosched, cptr);
                 cptr->usecs_remaining = 0.0;
                 _sim_activate(cptr, clock_time);
                 cptr->usecs_remaining =
@@ -2484,7 +2467,6 @@ void sim_stop_timer_services(void)
                           "sim_stop_timer_services() - tmr=%d scheduling %s after %d and %.0f usecs\n", tmr,
                           sim_uname(cptr), clock_time, cptr->usecs_remaining);
             }
-            rtc->cosched_interval = 0;
         }
     }
 
@@ -2689,14 +2671,7 @@ t_stat sim_register_clock_unit_tmr(UNIT *uptr, int32_t tmr)
     if (NULL == uptr) { /* deregistering? */
         /* Migrate any coscheduled devices to the standard queue */
         /* they will fire and subsequently requeue themselves */
-        while (rtc->clock_cosched_queue != QUEUE_LIST_END) {
-            UNIT *uptr = rtc->clock_cosched_queue;
-            double usecs_remaining = sim_timer_activate_time_usecs(uptr);
-
-            _sim_coschedule_cancel(uptr);
-            _sim_activate(uptr, 1);
-            uptr->usecs_remaining = usecs_remaining;
-        }
+        cosched_migrate(rtc, 0.0);
         if (rtc->clock_unit) {
             sim_cancel(rtc->clock_unit);
             rtc->clock_unit->dynflags &= ~UNIT_TMR_UNIT;
@@ -2705,8 +2680,6 @@ t_stat sim_register_clock_unit_tmr(UNIT *uptr, int32_t tmr)
         sim_cancel(rtc->timer_unit);
         return SCPE_OK;
     }
-    if (rtc->clock_unit == NULL)
-        rtc->clock_cosched_queue = QUEUE_LIST_END;
     rtc->clock_unit = uptr;
     uptr->dynflags |= UNIT_TMR_UNIT;
     rtc->timer_unit->flags = ((tmr == SIM_NTIMERS) ? 0 : UNIT_DIS) | (rtc->clock_unit ? UNIT_IDLE : 0);
@@ -2748,7 +2721,8 @@ t_stat sim_clock_coschedule_abs(UNIT *uptr, int32_t interval)
     return sim_clock_coschedule(uptr, interval);
 }
 
-/* ticks - 0 means on the next tick, 1 means the second tick, etc.  */
+/* Queue `uptr` to run `ticks` ticks of clock `tmr` from now. 0 and 1 both mean
+   the next tick, 2 the tick after that, and so on. */
 
 t_stat sim_clock_coschedule_tmr(UNIT *uptr, int32_t tmr, int32_t ticks)
 {
@@ -2774,38 +2748,12 @@ t_stat sim_clock_coschedule_tmr(UNIT *uptr, int32_t tmr, int32_t ticks)
                   tmr, ticks, ticks * (rtc->currd ? rtc->currd : rtcs[sim_rtcn_calibrated_tmr()].currd),
                   sim_vm_interval_units);
         return sim_activate(uptr, ticks * (rtc->currd ? rtc->currd : rtcs[sim_rtcn_calibrated_tmr()].currd));
-    } else {
-        UNIT *cptr, *prvptr;
-        int32_t accum;
-
-        if (rtc->clock_cosched_queue != QUEUE_LIST_END)
-            rtc->clock_cosched_queue->time = rtc->cosched_interval;
-        prvptr = NULL;
-        accum = 0;
-        for (cptr = rtc->clock_cosched_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-            if (ticks < (accum + cptr->time))
-                break;
-            accum += cptr->time;
-            prvptr = cptr;
-        }
-        if (prvptr == NULL) {
-            cptr = uptr->next = rtc->clock_cosched_queue;
-            rtc->clock_cosched_queue = uptr;
-        } else {
-            cptr = uptr->next = prvptr->next;
-            prvptr->next = uptr;
-        }
-        uptr->time = ticks - accum;
-        if (cptr != QUEUE_LIST_END)
-            cptr->time = cptr->time - uptr->time;
-        uptr->cancel = &_sim_coschedule_cancel; /* bind cleanup method */
-        if (uptr == rtc->clock_cosched_queue)
-            rtc->cosched_interval = rtc->clock_cosched_queue->time;
-        sim_debug(DBG_QUE, &sim_timer_dev,
-                  "sim_clock_coschedule_tmr(%s, tmr=%d, ticks=%d, hz=%d) - queueing for clock co-schedule, interval "
-                  "now: %d\n",
-                  sim_uname(uptr), tmr, ticks, rtc->hz, rtc->cosched_interval);
     }
+    sim_cosched_add(&rtc->cosched, uptr, ticks);
+    sim_debug(DBG_QUE, &sim_timer_dev,
+              "sim_clock_coschedule_tmr(%s, tmr=%d, ticks=%d, hz=%d) - queueing for clock co-schedule, "
+              "%u queued\n",
+              sim_uname(uptr), tmr, ticks, rtc->hz, (unsigned)sim_cosched_count(&rtc->cosched));
     return SCPE_OK;
 }
 
@@ -2815,45 +2763,50 @@ t_stat sim_clock_coschedule_tmr_abs(UNIT *uptr, int32_t tmr, int32_t ticks)
     return sim_clock_coschedule_tmr(uptr, tmr, ticks);
 }
 
-/* Cancel a unit on the coschedule queue */
-static bool _sim_coschedule_cancel(UNIT *uptr)
+/* Is `uptr` waiting on any clock's coschedule queue? Most of the time every
+   queue is empty, so this is a handful of null checks. */
+bool sim_timer_is_coscheduled(const UNIT *uptr)
 {
-    if (uptr->next) { /* On a queue? */
-        int tmr;
-        UNIT *nptr;
+    for (int tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+        if (sim_cosched_contains(&rtcs[tmr].cosched, uptr))
+            return true;
+    }
+    return false;
+}
 
-        for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-            RTC *rtc = &rtcs[tmr];
-
-            if (rtc->clock_unit) {
-                if (uptr == rtc->clock_cosched_queue) {
-                    nptr = rtc->clock_cosched_queue = uptr->next;
-                    uptr->next = NULL;
-                } else {
-                    UNIT *cptr;
-
-                    for (cptr = rtc->clock_cosched_queue; (cptr != QUEUE_LIST_END); cptr = cptr->next) {
-                        if (cptr->next == uptr) {
-                            nptr = cptr->next = (uptr)->next;
-                            uptr->next = NULL;
-                            break;
-                        }
-                    }
-                }
-                if (uptr->next == NULL) { /* found? */
-                    uptr->cancel = NULL;
-                    uptr->usecs_remaining = 0;
-                    if (nptr != QUEUE_LIST_END)
-                        nptr->time += uptr->time;
-                    sim_debug(DBG_QUE, &sim_timer_dev, "Canceled Clock Coscheduled Event for %s\n", sim_uname(uptr));
-                    return true;
-                }
-            }
+/* Take `uptr` off whichever coschedule queue holds it and drop its microsecond
+   balance. Returns false if it was on none. */
+static bool cosched_cancel(UNIT *uptr)
+{
+    for (int tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+        if (sim_cosched_remove(&rtcs[tmr].cosched, uptr)) {
+            uptr->usecs_remaining = 0;
+            sim_debug(DBG_QUE, &sim_timer_dev, "Canceled Clock Coscheduled Event for %s\n", sim_uname(uptr));
+            return true;
         }
     }
     return false;
 }
 
+bool sim_timer_coschedule_cancel(UNIT *uptr)
+{
+    return cosched_cancel(uptr);
+}
+
+/* Move every UNIT on a clock's coschedule queue to the instruction queue, to
+   fire on the next instruction, with the time it still had to wait recorded in
+   usecs_remaining so that sim_process_event() coschedules it again as needed.
+   `usecs_adjust` is added to that time. */
+static void cosched_migrate(RTC *rtc, double usecs_adjust)
+{
+    for (UNIT *uptr; (uptr = sim_cosched_head(&rtc->cosched)) != NULL;) {
+        double usecs_remaining = sim_timer_activate_time_usecs(uptr) + usecs_adjust;
+
+        (void)cosched_cancel(uptr);
+        _sim_activate(uptr, 1);
+        uptr->usecs_remaining = usecs_remaining;
+    }
+}
 bool sim_timer_is_active(UNIT *uptr)
 {
     int32_t tmr;
@@ -2886,7 +2839,6 @@ t_stat sim_timer_cancel(UNIT *uptr)
 
 int32_t _sim_timer_activate_time(UNIT *uptr)
 {
-    UNIT *cptr;
     int32_t tmr;
 
     {
@@ -2902,24 +2854,14 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
             return ((int32_t)d_result) + 1;
         }
     }
-    if (uptr->cancel == &_sim_coschedule_cancel) {
-        for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-            int32_t accum = 0;
-            RTC *rtc = &rtcs[tmr];
-
-            for (cptr = rtc->clock_cosched_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-                if (cptr == rtc->clock_cosched_queue) {
-                    if (rtc->cosched_interval > 0)
-                        accum += rtc->cosched_interval;
-                } else
-                    accum += cptr->time;
-                if (cptr == uptr)
-                    return (rtc->currd * accum) + sim_activate_time(&sim_timer_units[tmr]);
-            }
-        }
-    }
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        if ((uptr == &sim_timer_units[tmr]) && (uptr->event_queued || uptr->next)) {
+        RTC *rtc = &rtcs[tmr];
+        int32_t ticks;
+
+        if (sim_cosched_ticks_left(&rtc->cosched, uptr, &ticks))
+            return (rtc->currd * ticks) + sim_activate_time(&sim_timer_units[tmr]);
+    }    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+        if ((uptr == &sim_timer_units[tmr]) && uptr->event_queued) {
             return _sim_activate_time(&sim_timer_units[tmr]);
         }
     }
@@ -2928,7 +2870,6 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
 
 double sim_timer_activate_time_usecs(UNIT *uptr)
 {
-    UNIT *cptr;
     int32_t tmr;
     double result = -1.0;
 
@@ -2960,35 +2901,25 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
             return result;
         }
     }
-    if (uptr->cancel == &_sim_coschedule_cancel) {
-        for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-            int32_t accum = 0;
-            RTC *rtc = &rtcs[tmr];
-
-            for (cptr = rtc->clock_cosched_queue; cptr != QUEUE_LIST_END; cptr = cptr->next) {
-                if (cptr == rtc->clock_cosched_queue) {
-                    if (rtc->cosched_interval > 0)
-                        accum += rtc->cosched_interval;
-                } else
-                    accum += cptr->time;
-                if (cptr == uptr) {
-                    result = uptr->usecs_remaining +
-                             ceil(1000000.0 * ((rtc->currd * accum) + sim_activate_time(&sim_timer_units[tmr]) - 1) /
-                                  sim_timer_inst_per_sec());
-                    sim_debug(DBG_QUE, &sim_timer_dev,
-                              "sim_timer_activate_time_usecs(%s) coscheduled - %.0f usecs, inst_per_sec=%.0f, tmr=%d, "
-                              "ticksize=%d, ticks=%d, inst_til_tick=%d, usecs_remaining=%.0f\n",
-                              sim_uname(uptr), result, sim_timer_inst_per_sec(), tmr, rtc->currd, accum,
-                              sim_activate_time(&sim_timer_units[tmr]) - 1, uptr->usecs_remaining);
-                    return result;
-                }
-            }
-        }
-    }
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         RTC *rtc = &rtcs[tmr];
+        int32_t accum;
 
-        if ((uptr == rtc->clock_unit) && (uptr->event_queued || uptr->next)) {
+        if (sim_cosched_ticks_left(&rtc->cosched, uptr, &accum)) {
+            result = uptr->usecs_remaining +
+                     ceil(1000000.0 * ((rtc->currd * accum) + sim_activate_time(&sim_timer_units[tmr]) - 1) /
+                          sim_timer_inst_per_sec());
+            sim_debug(DBG_QUE, &sim_timer_dev,
+                      "sim_timer_activate_time_usecs(%s) coscheduled - %.0f usecs, inst_per_sec=%.0f, tmr=%d, "
+                      "ticksize=%d, ticks=%d, inst_til_tick=%d, usecs_remaining=%.0f\n",
+                      sim_uname(uptr), result, sim_timer_inst_per_sec(), tmr, rtc->currd, accum,
+                      sim_activate_time(&sim_timer_units[tmr]) - 1, uptr->usecs_remaining);
+            return result;
+        }
+    }    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+        RTC *rtc = &rtcs[tmr];
+
+        if ((uptr == rtc->clock_unit) && uptr->event_queued) {
             result = rtc->clock_unit->usecs_remaining +
                      (1000000.0 * (sim_activate_time(&sim_timer_units[tmr]) - 1)) / sim_timer_inst_per_sec_assumed();
             sim_debug(DBG_QUE, &sim_timer_dev,
@@ -2996,7 +2927,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
                       sim_uname(uptr), result, sim_timer_inst_per_sec(), uptr->usecs_remaining);
             return result;
         }
-        if ((uptr == &sim_timer_units[tmr]) && (uptr->event_queued || uptr->next)) {
+        if ((uptr == &sim_timer_units[tmr]) && uptr->event_queued) {
             result = uptr->usecs_remaining + (1000000.0 * (sim_activate_time(uptr) - 1)) / sim_timer_inst_per_sec_assumed();
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) clock - %.0f usecs, inst_per_sec=%.0f, usecs_remaining=%.0f\n",

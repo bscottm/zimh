@@ -103,6 +103,8 @@ t_stat sim_timer_activate_after (UNIT *uptr, double usec_delay);
 int32_t _sim_timer_activate_time (UNIT *uptr);
 double sim_timer_activate_time_usecs (UNIT *uptr);
 bool sim_timer_is_active (UNIT *uptr);
+bool sim_timer_is_coscheduled (const UNIT *uptr);  /* waiting on a clock's coschedule queue? */
+bool sim_timer_coschedule_cancel (UNIT *uptr);     /* leave it; false if it was not there */
 t_stat sim_timer_cancel (UNIT *uptr);
 t_stat sim_register_clock_unit (UNIT *uptr);
 t_stat sim_register_clock_unit_tmr (UNIT *uptr, int32_t tmr);
@@ -130,7 +132,6 @@ const char *sim_timer_format_hms(time_t when, char *buf, size_t size);
 
 extern bool sim_idle_enab;                          /* idle enabled flag */
 extern DEVICE sim_timer_dev;
-extern UNIT * volatile sim_clock_cosched_queue[SIM_NTIMERS+1];
 extern const bool rtc_avail;
 
 //=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=
