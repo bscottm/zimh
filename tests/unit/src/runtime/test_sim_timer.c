@@ -1002,7 +1002,10 @@ static int32_t cosched_ticks_left (UNIT *uptr)
 }
 
 /* Verify delays beyond the next calibration are coscheduled for the
-   calibration tick and retain only the remaining wall-clock time. */
+   calibration tick and retain only the remaining wall-clock time. The clock
+   has 100 ticks to go before it calibrates, so the UNIT waits 100 ticks: the
+   1000 usec to the coming tick and 99 whole ticks of 10000 usec leave 9000.
+   (It used to wait 99 and fire one tick before the calibration, early.) */
 static void test_sim_timer_activate_after_coschedules_until_calibration (
     void **state)
 {
@@ -1016,9 +1019,12 @@ static void test_sim_timer_activate_after_coschedules_until_calibration (
 
     assert_ptr_equal (sim_cosched_head (&rtcs[0].cosched),
                       &fixture->target_unit);
-    assert_int_equal (cosched_ticks_left (&fixture->target_unit), 99);
+    assert_int_equal (cosched_ticks_left (&fixture->target_unit), 100);
     assert_float_equal (fixture->target_unit.usecs_remaining, 9000.0,
                         0.000001);
+    /* Time to fire plus the remnant is the delay asked for. */
+    assert_float_equal (sim_activate_time_usecs (&fixture->target_unit),
+                        1000000.0, 1.0);
 }
 
 /* Verify delays that fit before calibration but span more than one tick are
@@ -1116,12 +1122,6 @@ static void test_sim_timer_activation_time_queries_standard_queue (
                         1000.0, 0.000001);
 }
 
-/* Verify coscheduled clock events fall due in tick order, wherever they were
-   inserted, and that cancelling one leaves the others' due ticks alone. */
-static void test_sim_clock_coschedule_orders_by_due_tick (void **state)
-{
-    struct sim_timer_activation_fixture *fixture = *state;
-    UNIT first = {0};
 /* A UNIT coscheduled for 0 or 1 ticks fires on the coming tick, and one for
    3 ticks two whole ticks after that. The time remaining must say so in both
    instructions and microseconds, not count the coming tick twice. */
@@ -1164,6 +1164,12 @@ static void test_sim_timer_activation_time_of_coscheduled_units (void **state)
     assert_int_equal (sim_cancel (&later), SCPE_OK);
 }
 
+/* Verify coscheduled clock events fall due in tick order, wherever they were
+   inserted, and that cancelling one leaves the others' due ticks alone. */
+static void test_sim_clock_coschedule_orders_by_due_tick (void **state)
+{
+    struct sim_timer_activation_fixture *fixture = *state;
+    UNIT first = {0};
     UNIT second = {0};
     UNIT third = {0};
 
@@ -2255,15 +2261,15 @@ int main(void)
             setup_sim_timer_activation_fixture,
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(
+            test_sim_timer_activation_time_of_coscheduled_units,
+            setup_sim_timer_activation_fixture,
+            teardown_sim_timer_activation_fixture),
+        cmocka_unit_test_setup_teardown(
             test_sim_clock_coschedule_orders_by_due_tick,
             setup_sim_timer_activation_fixture,
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_clock_coschedule_handles_invalid_requests,
-        cmocka_unit_test_setup_teardown(
-            test_sim_timer_activation_time_of_coscheduled_units,
-            setup_sim_timer_activation_fixture,
-            teardown_sim_timer_activation_fixture),
             setup_sim_timer_activation_fixture,
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(

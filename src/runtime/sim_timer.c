@@ -2543,13 +2543,107 @@ t_stat sim_timer_activate(UNIT *uptr, int32_t interval)
     return sim_timer_activate_after(uptr, (double)((interval * 1000000.0) / sim_timer_inst_per_sec_assumed()));
 }
 
+/* The UNIT that sim_timer_activate_after() actually queues for `uptr`: a
+   registered clock unit is driven by its timer assist unit, anything else is
+   queued itself. Sets `*is_clock` when `uptr` is a clock unit. */
+static UNIT *timer_activation_unit(UNIT *uptr, bool *is_clock)
+{
+    for (int tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+        if (rtcs[tmr].clock_unit == uptr) {
+            *is_clock = true;
+            return rtcs[tmr].timer_unit;
+        }
+    }
+    *is_clock = false;
+    return uptr;
+}
+
+/* Long delays are aligned with the calibrated timer's calibrations, so that
+   the instruction rate used to place them is never more than a second stale.
+   A delay that ends past the next calibration is coscheduled for the
+   calibration tick, with the time still to wait after it in usecs_remaining;
+   one that spans more than two ticks is coscheduled for the next tick the
+   same way. When the UNIT comes off the coschedule queue, sim_process_event()
+   activates it again for the rest, repeating until the whole delay is spent.
+
+   Returns true, with the status in `*stat`, if `uptr` was coscheduled; false
+   if the delay is short, there is no calibrated timer, or `uptr` is that
+   timer's own assist unit. `inst_delay` is `usec_delay` in instructions at
+   `inst_per_usec`. */
+static bool coschedule_long_delay(UNIT *uptr, double usec_delay, double inst_delay, double inst_per_usec,
+                                  t_stat *stat)
+{
+    RTC *crtc;
+    int32_t inst_til_tick, ticks_til_calib;
+    double inst_til_calib;
+
+    if (sim_calb_tmr == -1)
+        return false;
+    crtc = &rtcs[sim_calb_tmr];
+    if (crtc->hz == 0 || uptr == crtc->timer_unit)
+        return false;
+    inst_til_tick = sim_activate_time(crtc->timer_unit) - 1;
+    if (inst_til_tick <= 0) /* tick not queued, or due now */
+        return false;
+    ticks_til_calib = crtc->hz - crtc->ticks;
+    inst_til_calib = inst_til_tick + (double)(ticks_til_calib - 1) * crtc->currd;
+
+    if (inst_delay > inst_til_calib) {
+        /* N ticks fires on the Nth, the one whose clock action calibrates */
+        uint32_t usecs_til_calib = (uint32_t)ceil(inst_til_calib / inst_per_usec);
+
+        *stat = sim_clock_coschedule_tmr(uptr, sim_calb_tmr, ticks_til_calib);
+        uptr->usecs_remaining = (*stat == SCPE_OK) ? usec_delay - usecs_til_calib : 0.0;
+        sim_debug(DBG_TIM, &sim_timer_dev,
+                  "sim_timer_activate_after(%s, %.0f usecs) - coscheduling with calibrated timer(%d), "
+                  "ticks=%d, usecs_remaining=%.0f usecs, inst_til_tick=%d, usecs_til_calib=%u\n",
+                  sim_uname(uptr), usec_delay, sim_calb_tmr, ticks_til_calib, uptr->usecs_remaining, inst_til_tick,
+                  usecs_til_calib);
+        return true;
+    }
+    if (usec_delay > 2 * floor(1000000.0 / crtc->hz) && ticks_til_calib > 1) {
+        double usecs_til_tick = floor(inst_til_tick / inst_per_usec);
+
+        *stat = sim_clock_coschedule_tmr(uptr, sim_calb_tmr, 0);
+        uptr->usecs_remaining = (*stat == SCPE_OK) ? usec_delay - usecs_til_tick : 0.0;
+        sim_debug(DBG_TIM, &sim_timer_dev,
+                  "sim_timer_activate_after(%s, %.0f usecs) - coscheduling with calibrated timer(%d), "
+                  "ticks=0, usecs_remaining=%.0f usecs, inst_til_tick=%d, usecs_til_tick=%.0f\n",
+                  sim_uname(uptr), usec_delay, sim_calb_tmr, uptr->usecs_remaining, inst_til_tick, usecs_til_tick);
+        return true;
+    }
+    return false;
+}
+
+/* Queue `uptr` `inst_delay` instructions from now, or by host due time if the
+   wall-clock queue takes it. The instruction delay saturates at INT32_MAX;
+   such long delays are usually cancelled before they expire, but until then
+   sim_activate_time() reports the bounded value. */
+static t_stat queue_after(UNIT *uptr, double usec_delay, double inst_delay)
+{
+    int32_t delay = (inst_delay > (double)INT32_MAX) ? INT32_MAX : (int32_t)inst_delay;
+    t_stat stat;
+
+    if (sim_wallclock_schedule(uptr, usec_delay, &stat))
+        return stat; /* Queued by wall-clock due time */
+    stat = _sim_activate(uptr, delay);
+    sim_debug(DBG_TIM, &sim_timer_dev,
+              "sim_timer_activate_after(%s, %.0f usecs) - queue addition at %d - remnant: %.0f\n", sim_uname(uptr),
+              usec_delay, delay, uptr->usecs_remaining);
+    return stat;
+}
+
+/* Activate `uptr` after `usec_delay` microseconds of simulated time. A clock
+   unit is driven through its timer assist unit; an active UNIT is left alone.
+   Before the simulator runs, the delay is deferred: the UNIT waits one
+   instruction and keeps the whole delay in usecs_remaining, so it is placed
+   once a calibrated rate exists. */
 t_stat sim_timer_activate_after(UNIT *uptr, double usec_delay)
 {
     UNIT *ouptr = uptr;
-    int inst_delay, tmr;
-    double inst_delay_d, inst_per_usec;
+    bool is_clock;
+    double inst_per_usec, inst_delay;
     t_stat stat;
-    RTC *crtc;
 
     aio_in_main_thread(uptr);
     if (usec_delay < 0.0) {
@@ -2558,107 +2652,24 @@ t_stat sim_timer_activate_after(UNIT *uptr, double usec_delay)
         return sim_messagef(SCPE_IERR, "Negative timer activation delay for %s: %.0f usecs\n", sim_uname(uptr),
                             usec_delay);
     }
-    /* If this is a clock unit, we need to schedule the related timer unit instead */
-    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
-        RTC *rtc = &rtcs[tmr];
-
-        if (rtc->clock_unit == uptr) {
-            uptr = rtc->timer_unit;
-            break;
-        }
-    }
+    uptr = timer_activation_unit(uptr, &is_clock);
     if (sim_is_active(uptr)) /* already active? */
         return SCPE_OK;
-    if ((sim_is_running) || (tmr <= SIM_NTIMERS))
+    if (sim_is_running || is_clock)
         uptr->usecs_remaining = 0.0;
     else { /* defer non timer wallclock activations until a calibrated timer is in effect */
         uptr->usecs_remaining = usec_delay;
         usec_delay = 0;
     }
-    /*
-     * Handle long delays by aligning with the calibrated timer's calibration
-     * activities.  Delays which would expire prior to the next calibration
-     * are specifically scheduled directly based on the the current instruction
-     * execution rate.  Longer delays are coscheduled to fire on the first tick
-     * after the next calibration and at that time are either scheduled directly
-     * or re-coscheduled for the next calibration time, repeating until the total
-     * desired time has elapsed.
-     */
     inst_per_usec = sim_timer_inst_per_sec() / 1000000.0;
-    inst_delay_d = floor(inst_per_usec * usec_delay);
-    if ((inst_delay_d == 0.0) && (usec_delay != 0))
-        inst_delay_d = 1;             /* Minimum non-zero delay is 1 instruction */
+    inst_delay = floor(inst_per_usec * usec_delay);
+    if (inst_delay == 0.0 && usec_delay != 0)
+        inst_delay = 1;               /* Minimum non-zero delay is 1 instruction */
     if (uptr->usecs_remaining != 0.0) /* No calibrated timer yet, wait one cycle */
-        inst_delay_d = 1;             /* Minimum non-zero delay is 1 instruction */
-    if (sim_calb_tmr != -1) {
-        crtc = &rtcs[sim_calb_tmr];
-        if (crtc->hz) {               /* Calibrated Timer available? */
-            int32_t inst_til_tick = sim_activate_time(crtc->timer_unit) - 1;
-            int32_t ticks_til_calib = crtc->hz - crtc->ticks;
-            double usecs_per_tick = floor(1000000.0 / crtc->hz);
-            int32_t inst_til_calib = inst_til_tick + ((ticks_til_calib - 1) * crtc->currd);
+        inst_delay = 1;
 
-            if ((uptr != crtc->timer_unit) &&                /* Not scheduling calibrated timer */
-                (inst_til_tick > 0)) {                       /* and tick not pending? */
-                uint32_t usecs_til_calib = (uint32_t)ceil(inst_til_calib / inst_per_usec);
-
-                if (inst_delay_d > (double)inst_til_calib) { /* long wait? */
-                    stat = sim_clock_coschedule_tmr(uptr, sim_calb_tmr, ticks_til_calib - 1);
-                    uptr->usecs_remaining = (stat == SCPE_OK) ? usec_delay - usecs_til_calib : 0.0;
-                    sim_debug(DBG_TIM, &sim_timer_dev,
-                              "sim_timer_activate_after(%s, %.0f usecs) - coscheduling with with calibrated timer(%d), "
-                              "ticks=%d, usecs_remaining=%.0f usecs, inst_til_tick=%d, ticks_til_calib=%d, "
-                              "usecs_til_calib=%u\n",
-                              sim_uname(uptr), usec_delay, sim_calb_tmr, ticks_til_calib, uptr->usecs_remaining,
-                              inst_til_tick, ticks_til_calib, usecs_til_calib);
-                    sim_debug(DBG_CHK, &sim_timer_dev,
-                              "sim_timer_activate_after(%s, %.0f usecs) - result = %.0f usecs, %.0f usecs\n",
-                              sim_uname(uptr), usec_delay, sim_timer_activate_time_usecs(ouptr),
-                              sim_timer_activate_time_usecs(uptr));
-                    return stat;
-                }
-                if ((usec_delay > (2 * usecs_per_tick)) && (ticks_til_calib > 1)) { /* long wait? */
-                    double usecs_til_tick = floor(inst_til_tick / inst_per_usec);
-
-                    stat = sim_clock_coschedule_tmr(uptr, sim_calb_tmr, 0);
-                    uptr->usecs_remaining = (stat == SCPE_OK) ? usec_delay - usecs_til_tick : 0.0;
-                    sim_debug(DBG_TIM, &sim_timer_dev,
-                              "sim_timer_activate_after(%s, %.0f usecs) - coscheduling with with calibrated timer(%d), "
-                              "ticks=%d, usecs_remaining=%.0f usecs, inst_til_tick=%d, usecs_til_tick=%.0f\n",
-                              sim_uname(uptr), usec_delay, sim_calb_tmr, 0, uptr->usecs_remaining, inst_til_tick,
-                              usecs_til_tick);
-                    sim_debug(DBG_CHK, &sim_timer_dev,
-                              "sim_timer_activate_after(%s, %.0f usecs) - result = %.0f usecs, %.0f usecs\n",
-                              sim_uname(uptr), usec_delay, sim_timer_activate_time_usecs(ouptr),
-                              sim_timer_activate_time_usecs(uptr));
-                    return stat;
-                }
-            }
-        }
-    }
-    /*
-     * We're here to schedule if:
-     * No Calibrated Timer, OR
-     * Scheduling the Calibrated Timer OR
-     * Short delay
-     */
-    /*
-     * Bound delay to avoid overflow.
-     * Long delays are usually canceled before they expire, however bounding the
-     * delay will cause sim_activate_time to return inconsistent results when
-     * truncation has happened.
-     */
-    if (inst_delay_d > (double)0x7fffffff)
-        inst_delay_d = (double)0x7fffffff; /* Bound delay to avoid overflow.  */
-    inst_delay = (int32_t)inst_delay_d;
-
-    if (sim_wallclock_schedule(uptr, usec_delay, &stat))
-        return stat; /* Queued by wall-clock due time */
-
-    stat = _sim_activate(uptr, inst_delay); /* queue it now */
-    sim_debug(DBG_TIM, &sim_timer_dev,
-              "sim_timer_activate_after(%s, %.0f usecs) - queue addition at %d - remnant: %.0f\n", sim_uname(uptr),
-              usec_delay, inst_delay, uptr->usecs_remaining);
+    if (!coschedule_long_delay(uptr, usec_delay, inst_delay, inst_per_usec, &stat))
+        stat = queue_after(uptr, usec_delay, inst_delay);
     sim_debug(DBG_CHK, &sim_timer_dev, "sim_timer_activate_after(%s, %.0f usecs) - result = %.0f usecs, %.0f usecs\n",
               sim_uname(uptr), usec_delay, sim_timer_activate_time_usecs(ouptr), sim_timer_activate_time_usecs(uptr));
     return stat;
@@ -2846,17 +2857,6 @@ t_stat sim_timer_cancel(UNIT *uptr)
     return SCPE_IERR;
 }
 
-int32_t _sim_timer_activate_time(UNIT *uptr)
-{
-    int32_t tmr;
-
-    {
-        SIM_UNIT_EVENT tptr;
-
-        if (sim_wallclock_find(uptr, &tptr)) {
-            double d_result = tptr.due_gtime - sim_gtime();
-
-            if (d_result < 0.0)
 /* The sim_activate_time() of a UNIT coscheduled on `tmr` with `ticks_left`
    ticks to go. It fires on the next tick when ticks_left is 0 or 1 and on
    each later tick after that, so only ticks_left - 1 whole ticks lie beyond
@@ -2869,6 +2869,17 @@ static int32_t cosched_activate_time(int32_t tmr, int32_t ticks_left)
     return (time > INT32_MAX) ? INT32_MAX : (int32_t)time;
 }
 
+int32_t _sim_timer_activate_time(UNIT *uptr)
+{
+    int32_t tmr;
+
+    {
+        SIM_UNIT_EVENT tptr;
+
+        if (sim_wallclock_find(uptr, &tptr)) {
+            double d_result = tptr.due_gtime - sim_gtime();
+
+            if (d_result < 0.0)
                 d_result = 0.0;
             if (d_result > (double)0x7FFFFFFE)
                 d_result = (double)0x7FFFFFFE;

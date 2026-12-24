@@ -137,16 +137,17 @@ catch-up, `update_sim_time()` accounting, `sim_idle()`, and each idiom above.
   `sim_timer_idle_rate_ms()` and tests pin it with
   `sim_timer_set_idle_rate_ms()`.
 - **Done.** `aio_set_interrupt_latency()` (`src/include/sim_aio.h`) now
-  computes in `double` and clamps the cap between `AIO_MIN_INST_LATENCY`
-  (20) and `INT32_MAX`; zero, negative, NaN and overflowing inputs no longer
-  wrap or drop the cap to one instruction. The callers pass a `double`
-  rate, and the duplicate VAX calls (second writers of the global that
-  `sim_rtcn_calb` already sets) are removed. `test_sim_aio.c` has a table
-  of typical, zero, negative and overflowing cases. The rate stays a
-  parameter: its one caller, `sim_rtcn_calb`, passes the rate of the clock
-  it just calibrated, which is the right source at that point.
-- `sim_timer_activate_after()` mixes unit-mapping, long-delay
-  coscheduling, and queue placement in one 120-line function. It would be
-  easier to test split into those three steps. Deferred until the
-  coscheduled-clock heap lands (`projects/clock_queue_heap.md`), which
-  rewrites the coscheduling step; splitting first would be done twice.
+  computes in `uint64_t` and clamps the cap between `AIO_MIN_INST_LATENCY`
+  (20) and `INT32_MAX`; zero rates, zero or negative latencies and
+  overflowing products no longer wrap or drop the cap to one instruction.
+  The caller passes `(uint64_t)currd * ticksper`, and the duplicate VAX
+  calls (second writers of the global that `sim_rtcn_calb` already sets) are
+  removed. `test_sim_aio.c` has a table of typical, zero, negative-latency
+  and overflowing cases. The rate stays a parameter: its one caller,
+  `sim_rtcn_calb`, passes the rate of the clock it just calibrated, which is
+  the right source at that point.
+- **Done.** `sim_timer_activate_after()` is split into its three steps:
+  `timer_activation_unit` (a clock unit is driven by its assist unit),
+  `coschedule_long_delay` (align long delays with calibration) and
+  `queue_after` (wall-clock or instruction queue). The split also fixed a
+  long delay firing one tick before the calibration it was meant to follow.

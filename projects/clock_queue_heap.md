@@ -224,11 +224,15 @@ changed:
   migrated at a stop got its remaining time counted twice. It now uses each
   UNIT's own ticks left.
 
-Still open: `sim_activate_time` and `sim_activate_time_usecs` report a UNIT
-queued for 1 tick as one tick later than it fires, because they count ticks
-left, not ticks left after the coming one. `vax_icr.c` reads an interval
-timer through them, so fixing it is a separate change with the ICR tests
-beside it. A UNIT queued for 0 ticks reports correctly.
+Fixed after the rewrite: `sim_activate_time` and `sim_activate_time_usecs`
+reported a UNIT with N > 0 ticks left as firing one tick later than it does,
+because they counted the coming tick twice. Both now use
+`cosched_activate_time`. The guest could see it: VAX `icr_rd` interpolates
+its 10 ms period (coscheduled for 1 tick) from the time left, and an
+over-reported time left made ICR read as already at overflow. The same
+misreading put `sim_timer_activate_after`'s long delays one tick before the
+calibration they were meant to follow (`ticks_til_calib - 1`), so they fired
+one tick early. They now wait `ticks_til_calib` ticks.
 
 ## 64-bit time base
 
@@ -290,11 +294,9 @@ from it:
 
 ### Before starting
 
-This change is independent of the open items above. Two of them touch the
-same functions and are easier to do first:
-
-- The `sim_activate_time*` off-by-one for 1-tick coscheduled UNITs.
-- Splitting `sim_timer_activate_after` (`projects/sim_burst_api.md`).
+Two earlier items touched the same functions and are done: the
+`sim_activate_time*` off-by-one for coscheduled UNITs, and splitting
+`sim_timer_activate_after` (`projects/sim_burst_api.md`).
 
 Fixed while writing this plan: `sim_rtcn_calb` formed its delay products
 (`currd * ticksper`, `based * ticksper`, `10 * currd`) in `int32_t`, which
