@@ -648,6 +648,19 @@ int32_t sim_rtcn_calb_tick(int32_t tmr)
     return sim_rtcn_calb(rtc->hz, tmr);
 }
 
+/* Clamp a calibrated delay (instructions per tick) to [1, INT32_MAX]. A delay
+ * is never zero or negative, and on a fast host a delay times a tick rate, or
+ * a rate divided by a slow one, does not fit in 32 bits, so callers form the
+ * value in 64 bits and saturate it here. */
+static int32_t calb_delay(int64_t delay)
+{
+    if (delay < 1)
+        return 1;
+    if (delay > INT32_MAX)
+        return INT32_MAX;
+    return (int32_t)delay;
+}
+
 int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
 {
     uint32_t new_rtime, delta_rtime, last_idle_pct, catchup_ticks_curr;
@@ -670,7 +683,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         if (rtc->hz == 0)
             rtc->clock_tick_start_time = sim_timenow_double();
         if ((rtc->last_hz != 0) && (rtc->last_hz != ticksper) && (ticksper != 0))
-            rtc->currd = (int32_t)(sim_timer_inst_per_sec() / ticksper);
+            rtc->currd = calb_delay((int64_t)(sim_timer_inst_per_sec() / ticksper));
         rtc->last_hz = rtc->hz;
         rtc->hz = ticksper;
         _rtcn_configure_calibrated_clock(tmr);
@@ -714,7 +727,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
     if (!rtc_avail)    /* no timer? */
         return rtc->currd;
     if (sim_calb_tmr != tmr) {
-        rtc->currd = (int32_t)(sim_timer_inst_per_sec() / ticksper);
+        rtc->currd = calb_delay((int64_t)(sim_timer_inst_per_sec() / ticksper));
         sim_debug(DBG_CAL, &sim_timer_dev,
                   "sim_rtcn_calb(tmr=%d) calibrated against internal system tmr=%d, tickper=%d (result: %d)\n", tmr,
                   sim_calb_tmr, ticksper, rtc->currd);
@@ -792,14 +805,14 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         /* When catchup ticks have occurred, we merely need  */
         /* to divide the number of instructions actually     */
         /* executed by the clock rate.                       */
-        new_currd = (int32_t)((new_gtime - rtc->gtime) / ticksper);
+        int64_t measured = (int64_t)((new_gtime - rtc->gtime) / ticksper);
+
         /* avoid excessive swings in the calibrated result */
-        if (new_currd > 10 * rtc->currd)     /* don't swing big too fast */
-            new_currd = 10 * rtc->currd;
-        else {
-            if (new_currd < rtc->currd / 10) /* don't swing small too fast */
-                new_currd = rtc->currd / 10;
-        }
+        if (measured > 10 * (int64_t)rtc->currd)   /* don't swing big too fast */
+            measured = 10 * (int64_t)rtc->currd;
+        else if (measured < rtc->currd / 10)       /* don't swing small too fast */
+            measured = rtc->currd / 10;
+        new_currd = calb_delay(measured);
         rtc->based = rtc->currd = new_currd;
         rtc->gtime = new_gtime; /* save instruction time */
         sim_debug(DBG_CAL, &sim_timer_dev, "sim_rtcn_calb(catchup tmr=%d, tickper=%d) catchups=%u, idle=%d%% result: %d\n",
@@ -811,9 +824,9 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
     /* that this routine is called back after processing the number of */
     /* instructions which was returned the last time it was called. */
     if (delta_rtime == 0)                                                                           /* gap too small? */
-        rtc->based = rtc->based * ticksper;                                                         /* slew wide */
+        rtc->based = calb_delay((int64_t)rtc->based * ticksper);                                    /* slew wide */
     else
-        rtc->based = (int32_t)(((double)rtc->based * (double)rtc->nxintv) / ((double)delta_rtime)); /* new base rate */
+        rtc->based = calb_delay((int64_t)rtc->based * rtc->nxintv / delta_rtime);                   /* new base rate */
     delta_vtime = rtc->vtime - rtc->rtime;                                                          /* gap */
     if (delta_vtime > SIM_TMAX)                                                                     /* limit gap */
         delta_vtime = SIM_TMAX;
@@ -822,11 +835,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
             delta_vtime = -SIM_TMAX;
     }
     rtc->nxintv = 1000 + delta_vtime;                                            /* next wtime */
-    rtc->currd = (int32_t)(((double)rtc->based * (double)rtc->nxintv) / 1000.0); /* next delay */
-    if (rtc->based <= 0)                                                         /* never negative or zero! */
-        rtc->based = 1;
-    if (rtc->currd <= 0)                                                         /* never negative or zero! */
-        rtc->currd = 1;
+    rtc->currd = calb_delay((int64_t)rtc->based * rtc->nxintv / 1000);           /* next delay */
     sim_debug(DBG_CAL, &sim_timer_dev,
               "sim_rtcn_calb(tmr=%d, tickper=%d) (delta_rtime=%d, delta_vtime=%d, base=%d, nxintv=%u, catchups=%u, "
               "idle=%d%%, result: %d)\n",
@@ -837,7 +846,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         RTC *irtc = &rtcs[itmr];
 
         if ((itmr != tmr) && (irtc->hz != 0))
-            irtc->currd = (rtc->currd * ticksper) / irtc->hz;
+            irtc->currd = calb_delay((int64_t)rtc->currd * ticksper / irtc->hz);
     }
     aio_set_interrupt_latency((uint64_t)rtc->currd * (uint64_t)ticksper); /* set interrupt latency */
     return rtc->currd;

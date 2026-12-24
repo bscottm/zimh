@@ -602,6 +602,35 @@ static void test_sim_rtcn_calb_updates_at_one_second_boundary (void **state)
     assert_int_equal (rtc->nxintv, 1000);
 }
 
+/* At 3 GIPS a 100 Hz clock's delay times its rate passes INT32_MAX. The
+   delays derived for the other timers must be formed in 64 bits: a 1 kHz
+   timer gets the exact delay and a 1 Hz timer saturates. */
+static void test_sim_rtcn_calb_derives_other_delays_without_overflow (
+    void **state)
+{
+    RTC *rtc = &rtcs[0];
+
+    (void)state;
+
+    rtc->ticks = 99;
+    rtc->rtime = 1000;
+    rtc->vtime = 1000;
+    rtc->based = rtc->currd = 30000000;
+    rtc->gtime = sim_gtime ();
+    rtcs[1].hz = 1000;
+    rtcs[2].hz = 1;
+    simh_test_clock_values[0] = (struct timespec){.tv_sec = 2,
+                                                  .tv_nsec = 0};
+    simh_test_clock_value_count = 1;
+    sim_time_set_test_hooks (simh_test_clock_gettime_stub, NULL);
+
+    assert_int_equal (sim_rtcn_calb (100, 0), 30000000);
+    assert_int_equal (rtcs[1].currd, 3000000);
+    assert_int_equal (rtcs[2].currd, INT32_MAX);
+    rtcs[1].hz = 0;
+    rtcs[2].hz = 0;
+}
+
 /* Verify calibration treats a wrapping millisecond clock as running
    backwards and leaves the current delay unchanged. */
 static void test_sim_rtcn_calb_handles_backwards_host_time (void **state)
@@ -2102,6 +2131,10 @@ int main(void)
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_rtcn_calb_updates_at_one_second_boundary,
+            setup_sim_timer_activation_fixture,
+            teardown_sim_timer_activation_fixture),
+        cmocka_unit_test_setup_teardown(
+            test_sim_rtcn_calb_derives_other_delays_without_overflow,
             setup_sim_timer_activation_fixture,
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(

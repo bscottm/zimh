@@ -229,6 +229,78 @@ queued for 1 tick as one tick later than it fires, because they count ticks
 left, not ticks left after the coming one. `vax_icr.c` reads an interval
 timer through them, so fixing it is a separate change with the ICR tests
 beside it. A UNIT queued for 0 ticks reports correctly.
+
+## 64-bit time base
+
+Status: planned. Not started.
+
+The unit event queue keeps time in `double`: `burst_end`, `burst_start`, each
+`SIM_UNIT_EVENT::due_time`, and `sim_gtime()` itself. A double holds whole
+numbers exactly only up to 2^53 instructions. That is about 104 days of
+simulated time at 1 GIPS, or under three years at 100 MIPS. Past that point:
+
+- `burst_end - sim_burst_count_` rounds, so `sim_gtime()` stops counting by
+  ones.
+- Two events one instruction apart can get the same key, and their order
+  then depends only on the heap's first-in-first-out tiebreak.
+- `sim_eventq_set_time` shifts every key by a double, which rounds again.
+
+Separately, `sim_grtime()` is 32 bits and wraps after 2^32 instructions. That
+is 47 minutes at 1.5 MIPS, but only 43 seconds at 100 MIPS. Its callers rely
+on the wrap: they store it in `uint32_t` or in `UNIT` `int32` fields
+(`LASTT` is `u3`) and subtract modulo 2^32. `sim_activate_notbefore` and
+`SIM_POST_NOTBEFORE` compare an `int32_t` target with a half-window test.
+
+### Proposal
+
+Make the base clock a `uint64_t` instruction count. Everything else derives
+from it:
+
+- `burst_end`, `burst_start` and `due_time` become `uint64_t`. The heap
+  compares integers. `burst_arm` still converts a due time to an `int32_t`
+  countdown, which is safe because no event is more than `INT32_MAX` ahead.
+- A new `sim_gtime64()` (name open) returns the count. At 1 GIPS it wraps
+  after about 585 years.
+- `sim_gtime()` stays and returns `(double)sim_gtime64()`. Its roughly 40
+  callers (the `fmod(sim_gtime() / x, ...)` rotational-position macros, the
+  throttle, idle, expect and the debug prefix) are unchanged. New code and the
+  core move to `sim_gtime64()` as they are touched.
+- `sim_grtime()` stays 32 bits: the low half of the count plus
+  `rtime_offset`. Its callers and the not-before comparisons are unchanged.
+- `sim_eventq_set_time(now, rtime)` takes a `uint64_t` `now` and shifts the
+  keys by a signed 64-bit difference.
+- Save/restore keeps the file format: the saved time stays a double (exact
+  for any session short of 2^53 instructions) and the saved rtime stays 32
+  bits. Restore rounds the double to the count.
+
+### Touch points
+
+- `src/simevents/event_queue.c` and the `SIM_UNIT_EVENT` heap
+  (`minheap.{c,h}`): key type and comparison.
+- `src/simevents/wallclock.c`: `sample_gtime` and `instructions_until` mix
+  instruction times with host seconds. Instruction differences become
+  `uint64_t` and are converted to double only where they meet a rate.
+- `src/runtime/sim_timer.c`: `rtc->gtime`, `sim_idle_end_time`,
+  `sim_throt_inst_start` and `sim_timer_stop_time` are instruction times kept
+  as doubles. They can move to `uint64_t` in the same change or after it.
+- `src/core/scp.c` save/restore (around lines 7011 and 7241).
+- Tests: `test_scp_events.c` (time and rtime), `test_minheap.c` (key order
+  near 2^53, which a double cannot tell apart), `test_wallclock.c`, and a
+  save/restore round trip.
+
+### Before starting
+
+This change is independent of the open items above. Two of them touch the
+same functions and are easier to do first:
+
+- The `sim_activate_time*` off-by-one for 1-tick coscheduled UNITs.
+- Splitting `sim_timer_activate_after` (`projects/sim_burst_api.md`).
+
+Fixed while writing this plan: `sim_rtcn_calb` formed its delay products
+(`currd * ticksper`, `based * ticksper`, `10 * currd`) in `int32_t`, which
+overflows once the calibrated rate passes about 2 GIPS. They are now formed
+in 64 bits and saturated by `calb_delay`.
+
 ## Risks and open items
 
 - **Hot path.** `sim_interval` is still the only thing the CPU touches per
@@ -240,7 +312,7 @@ beside it. A UNIT queued for 0 ticks reports correctly.
   instruction counts exactly up to 2^53 (about 9 x 10^15; roughly three years
   of simulated time at 100 MIPS). The list's `sim_vm_time` had the same
   limit. A 64-bit integer key would remove it; the heap compares `double`
-  today.
+  today. See "64-bit time base" above.
 - **Delays are 32-bit.** `sim_interval` is `int32_t`, so no event is more than
   `INT_MAX` instructions ahead of "now"; `burst_arm()` relies on that when it
   converts a due time back to a countdown. The activation API still takes raw
