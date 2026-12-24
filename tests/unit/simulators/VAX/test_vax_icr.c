@@ -209,6 +209,21 @@ static void test_running_icr_uses_rate_when_larger(void **state)
     assert_int_equal(icr_rd(), 1 + 500);
 }
 
+/* The 10 ms period rides the 100 Hz clock (coscheduled for one tick). Its
+   time left is less than the period, so ICR counts up from NICR; it does not
+   read as already at overflow. */
+static void test_running_icr_on_clock_period(void **state)
+{
+    (void)state;
+    reset_timer_state();
+    start_timer_from(0xFFFFD8F0); /* 10000 usec period */
+
+    test_gtime_now = 103.0;
+    test_usecs_remaining = 4000.0;
+
+    assert_int_equal((uint32_t)icr_rd(), 0xFFFFD8F0u + 6000u);
+}
+
 /* A host so fast that the calibrated rate rounds the elapsed time to nothing
    must still show the ICR advancing: EVKAA test 13 "free run" starts the timer
    at NICR=1 and expects ICR to have moved after about 100 instructions. */
@@ -325,6 +340,7 @@ int main(void)
         cmocka_unit_test(test_stopped_icr_and_nicr_registers),
         cmocka_unit_test(test_scheduling_period),
         cmocka_unit_test(test_running_icr_uses_rate_when_larger),
+        cmocka_unit_test(test_running_icr_on_clock_period),
         cmocka_unit_test(test_running_icr_advances_on_fast_host),
         cmocka_unit_test(test_running_icr_stays_below_overflow),
         cmocka_unit_test(test_stopping_timer_latches_icr),

@@ -2857,6 +2857,18 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
             double d_result = tptr.due_gtime - sim_gtime();
 
             if (d_result < 0.0)
+/* The sim_activate_time() of a UNIT coscheduled on `tmr` with `ticks_left`
+   ticks to go. It fires on the next tick when ticks_left is 0 or 1 and on
+   each later tick after that, so only ticks_left - 1 whole ticks lie beyond
+   the coming one. Saturates at INT32_MAX. */
+static int32_t cosched_activate_time(int32_t tmr, int32_t ticks_left)
+{
+    int64_t whole_ticks = (ticks_left > 1) ? ticks_left - 1 : 0;
+    int64_t time = (int64_t)rtcs[tmr].currd * whole_ticks + sim_activate_time(&sim_timer_units[tmr]);
+
+    return (time > INT32_MAX) ? INT32_MAX : (int32_t)time;
+}
+
                 d_result = 0.0;
             if (d_result > (double)0x7FFFFFFE)
                 d_result = (double)0x7FFFFFFE;
@@ -2868,8 +2880,9 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
         int32_t ticks;
 
         if (sim_cosched_ticks_left(&rtc->cosched, uptr, &ticks))
-            return (rtc->currd * ticks) + sim_activate_time(&sim_timer_units[tmr]);
-    }    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+            return cosched_activate_time(tmr, ticks);
+    }
+    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         if ((uptr == &sim_timer_units[tmr]) && uptr->event_queued) {
             return _sim_activate_time(&sim_timer_units[tmr]);
         }
@@ -2916,8 +2929,8 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
 
         if (sim_cosched_ticks_left(&rtc->cosched, uptr, &accum)) {
             result = uptr->usecs_remaining +
-                     ceil(1000000.0 * ((rtc->currd * accum) + sim_activate_time(&sim_timer_units[tmr]) - 1) /
-                          sim_timer_inst_per_sec());
+                     ceil(1000000.0 * ((double)cosched_activate_time(tmr, accum) - 1) /
+                          sim_timer_inst_per_sec_assumed());
             sim_debug(DBG_QUE, &sim_timer_dev,
                       "sim_timer_activate_time_usecs(%s) coscheduled - %.0f usecs, inst_per_sec=%.0f, tmr=%d, "
                       "ticksize=%d, ticks=%d, inst_til_tick=%d, usecs_remaining=%.0f\n",
@@ -2925,7 +2938,8 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
                       sim_activate_time(&sim_timer_units[tmr]) - 1, uptr->usecs_remaining);
             return result;
         }
-    }    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
+    }
+    for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
         RTC *rtc = &rtcs[tmr];
 
         if ((uptr == rtc->clock_unit) && uptr->event_queued) {

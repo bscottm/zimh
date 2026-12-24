@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1121,6 +1122,48 @@ static void test_sim_clock_coschedule_orders_by_due_tick (void **state)
 {
     struct sim_timer_activation_fixture *fixture = *state;
     UNIT first = {0};
+/* A UNIT coscheduled for 0 or 1 ticks fires on the coming tick, and one for
+   3 ticks two whole ticks after that. The time remaining must say so in both
+   instructions and microseconds, not count the coming tick twice. */
+static void test_sim_timer_activation_time_of_coscheduled_units (void **state)
+{
+    struct sim_timer_activation_fixture *fixture = *state;
+    UNIT *now = &fixture->target_unit;
+    UNIT next = {0};
+    UNIT later = {0};
+    int32_t til_tick;
+    double usecs_per_inst = 1000000.0 / sim_timer_inst_per_sec_assumed ();
+
+    next.dptr = &fixture->target_device;
+    later.dptr = &fixture->target_device;
+    assert_int_equal (sim_activate_abs (&sim_timer_units[0], 50), SCPE_OK);
+    til_tick = sim_activate_time (&sim_timer_units[0]);
+    assert_int_equal (til_tick, 51);
+
+    assert_int_equal (sim_clock_coschedule_tmr (now, 0, 0), SCPE_OK);
+    assert_int_equal (sim_clock_coschedule_tmr (&next, 0, 1), SCPE_OK);
+    assert_int_equal (sim_clock_coschedule_tmr (&later, 0, 3), SCPE_OK);
+
+    assert_int_equal (sim_activate_time (now), til_tick);
+    assert_int_equal (sim_activate_time (&next), til_tick);
+    assert_int_equal (sim_activate_time (&later), 2 * rtcs[0].currd + til_tick);
+    assert_float_equal (sim_activate_time_usecs (&next),
+                        ceil ((til_tick - 1) * usecs_per_inst), 0.000001);
+    assert_float_equal (sim_activate_time_usecs (&later),
+                        ceil ((2 * rtcs[0].currd + til_tick - 1) *
+                              usecs_per_inst),
+                        0.000001);
+
+    /* The coming tick fires both of the first two, as reported. */
+    assert_int_equal (sim_timer_units[0].action (&sim_timer_units[0]), SCPE_OK);
+    assert_false (sim_timer_is_coscheduled (now));
+    assert_false (sim_timer_is_coscheduled (&next));
+    assert_true (sim_timer_is_coscheduled (&later));
+    assert_int_equal (sim_cancel (now), SCPE_OK);
+    assert_int_equal (sim_cancel (&next), SCPE_OK);
+    assert_int_equal (sim_cancel (&later), SCPE_OK);
+}
+
     UNIT second = {0};
     UNIT third = {0};
 
@@ -2217,6 +2260,10 @@ int main(void)
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_clock_coschedule_handles_invalid_requests,
+        cmocka_unit_test_setup_teardown(
+            test_sim_timer_activation_time_of_coscheduled_units,
+            setup_sim_timer_activation_fixture,
+            teardown_sim_timer_activation_fixture),
             setup_sim_timer_activation_fixture,
             teardown_sim_timer_activation_fixture),
         cmocka_unit_test_setup_teardown(
