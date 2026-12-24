@@ -131,21 +131,24 @@ static inline bool aio_main_thread()
 
 /* Update the instruction latency from the simulator's instructions/sec: the
  * number of instructions that run in sim_asynch_latency nanoseconds. The
- * result is held between AIO_MIN_INST_LATENCY and INT32_MAX, so a zero,
- * negative or unknown rate (or latency) gives the minimum and a huge one does
- * not overflow. The product is formed in double, so a fast host cannot wrap
- * a 32-bit rate. */
-static inline void aio_set_interrupt_latency(double instpersec)
+ * result is held between AIO_MIN_INST_LATENCY and INT32_MAX, so a zero rate
+ * or a zero or negative latency gives the minimum, and a product too large
+ * for 64 bits saturates rather than wraps. */
+static inline void aio_set_interrupt_latency(uint64_t instpersec)
 {
 #    if defined(SIM_ASYNCH_IO)
-    double cap = instpersec * (double)sim_asynch_latency / 1.0e9;
+    uint64_t lat = (sim_asynch_latency > 0) * (uint64_t)sim_asynch_latency;
+    uint64_t cap;
 
-    if (!(cap >= (double)AIO_MIN_INST_LATENCY)) /* also catches NaN */
-        sim_asynch_inst_latency = AIO_MIN_INST_LATENCY;
-    else if (cap >= (double)INT32_MAX)
-        sim_asynch_inst_latency = INT32_MAX;
+    if (lat != 0 && instpersec > UINT64_MAX / lat)
+        cap = INT32_MAX; /* the product would not fit */
     else
-        sim_asynch_inst_latency = (int32_t)cap;
+        cap = instpersec * lat / 1000000000u;
+    if (cap < AIO_MIN_INST_LATENCY)
+        cap = AIO_MIN_INST_LATENCY;
+    else if (cap > INT32_MAX)
+        cap = INT32_MAX;
+    sim_asynch_inst_latency = (int32_t)cap;
 #    else
     (void)instpersec;
 #    endif

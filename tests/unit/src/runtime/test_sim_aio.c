@@ -314,19 +314,21 @@ static void test_concurrent_post_and_run(void **state)
 static void test_interrupt_latency_is_clamped(void **state)
 {
     static const struct {
-        double ips;
+        uint64_t ips;
         int32_t latency_ns;
         int32_t expected;
     } cases[] = {
-        { 5.0e6, 4000, 20 },               /* typical 5 MIPS: 20 */
-        { 100.0e6, 4000, 400 },            /* a faster host */
-        { 3.0e9, 4000, 12000 },            /* beyond a 32-bit rate */
-        { 0.0, 4000, AIO_MIN_INST_LATENCY },  /* no rate known */
-        { 1.0e6, 4000, AIO_MIN_INST_LATENCY }, /* below the minimum */
-        { 5.0e6, 0, AIO_MIN_INST_LATENCY },    /* no latency */
-        { 5.0e6, -4000, AIO_MIN_INST_LATENCY },/* negative latency */
-        { -5.0e6, 4000, AIO_MIN_INST_LATENCY },/* negative rate */
-        { 1.0e18, 4000, INT32_MAX },       /* overflows int32_t */
+        { 5000000, 4000, 20 },                /* typical 5 MIPS: 20 */
+        { 100000000, 4000, 400 },             /* a faster host */
+        { 3000000000u, 4000, 12000 },         /* beyond a 32-bit rate */
+        { 0, 4000, AIO_MIN_INST_LATENCY },    /* no rate known */
+        { 1000000, 4000, AIO_MIN_INST_LATENCY }, /* below the minimum */
+        { 5000000, 0, AIO_MIN_INST_LATENCY },    /* no latency */
+        { 5000000, -4000, AIO_MIN_INST_LATENCY }, /* negative latency */
+        { 1000000000000000000u, 4000, INT32_MAX }, /* overflows int32_t */
+        { UINT64_MAX / 4000, 4000, INT32_MAX },   /* largest exact product */
+        { UINT64_MAX / 4000 + 1, 4000, INT32_MAX }, /* product overflows */
+        { UINT64_MAX, INT32_MAX, INT32_MAX },     /* both at their limits */
     };
     const int32_t saved = sim_asynch_latency;
 
