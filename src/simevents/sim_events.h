@@ -44,10 +44,13 @@ void sim_eventq_reset(void);
 
 /* Set the simulation time and the relative time to `now` and `rtime`. Queued
  * events keep their distance from the present. */
-void sim_eventq_set_time(double now, uint32_t rtime);
+void sim_eventq_set_time(int64_t now, uint32_t rtime);
 
-/* The simulation time in instructions, and its 32-bit rolling form. */
-double sim_eventq_time(void);
+/* The simulation time in instructions, and its 32-bit rolling form. Time is
+ * an exact 64-bit count (it lasts some 290 years at 10^9 instructions per
+ * second); it is signed so that differences and the conversion to double for
+ * sim_gtime() are single instructions. */
+int64_t sim_eventq_time(void);
 uint32_t sim_eventq_rtime(void);
 
 /* Queue `uptr` to fall due `delay` instructions from now. It must not already
@@ -69,7 +72,7 @@ void sim_eventq_rearm(void);
 
 /* Instructions until `uptr` falls due: negative when it is overdue. Returns
  * false if `uptr` is not queued. */
-bool sim_eventq_remaining(const UNIT *uptr, double *remaining);
+bool sim_eventq_remaining(const UNIT *uptr, int64_t *remaining);
 
 /* Number of queued events. */
 size_t sim_eventq_count(void);
@@ -165,10 +168,13 @@ double sim_activate_time_usecs (UNIT *uptr);
 /* Reset for a run or boot (defined in scp.c, not part of the queue). */
 t_stat sim_run_boot_prep (int32_t flag);
 
-/* The simulation time in instructions (sim_vm_interval_units) since the start,
- * exact to one instruction, and the same time as a 32-bit value that wraps
- * (compare with unsigned subtraction). Equal to sim_eventq_time and
- * sim_eventq_rtime. */
+/* The simulation time in instructions (sim_vm_interval_units) since the start.
+ * sim_gtime64 is the exact count. sim_gtime is the same as a double, for the
+ * many callers that divide it; it is exact up to 2^53 instructions (about 104
+ * days at 10^9 per second) and rounds after that. sim_grtime is its low 32
+ * bits plus the restored offset, a value that wraps (compare with unsigned
+ * subtraction). Equal to sim_eventq_time and sim_eventq_rtime. */
+int64_t sim_gtime64 (void);
 double sim_gtime (void);
 uint32_t sim_grtime (void);
 

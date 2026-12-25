@@ -368,15 +368,18 @@ struct DEVICE {
 
 /* Unit event structure
  *
- * A pending UNIT event. The instruction-count queue and the wallclock queue
- * keep these by value in min-heaps (see simevents/sim_wallclock.h), ordered by
- * due_time, instead of threading UNITs together.
+ * A pending UNIT event. The instruction-count queue, the coschedule queues
+ * and the wallclock queue keep these by value in min-heaps (see
+ * simevents/sim_wallclock.h), ordered by due_time, instead of threading UNITs
+ * together. The key is an exact integer; its unit depends on the queue:
+ * instructions, clock ticks, or host nanoseconds (CLOCK_REALTIME).
  */
 typedef struct sim_unit_event {
     UNIT *unit;                  /* backpointer to the UNIT */
     uint64_t seq;                /* heap insertion order, breaks due_time ties */
-    double due_time;             /* due time for timer event */
-    double due_gtime;            /* due time (in instructions) */
+    int64_t due_time;            /* due time, in the queue's unit (see above) */
+    int64_t due_gtime;           /* wallclock events: expected due time in
+                                    instructions, at the rate when queued */
     double usec_delay;           /* time delay for timer event */
     double usecs_remaining;      /* time balance for long delays */
     bool posted;                 /* queued by another thread: run the UNIT's

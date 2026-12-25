@@ -87,7 +87,7 @@ int32_t tmr_int = 0;           /* interrupt */
 
 static uint32_t tmr_sched_icr = 0;     /* ICR when last scheduled */
 static double tmr_sched_period = 0.0;  /* usecs from that ICR to overflow */
-static double tmr_sched_gtime = 0.0;   /* instruction time then */
+static int64_t tmr_sched_gtime = 0;    /* instruction time then */
 
 static t_stat tmr_svc(UNIT *uptr);
 static t_stat tmr_reset(DEVICE *dptr);
@@ -203,7 +203,7 @@ int32_t icr_rd(void)
     if (tmr_iccs & TMR_CSR_RUN) { /* running? */
         uint32_t usecs_remaining = (uint32_t)sim_activate_time_usecs(&tmr_unit);
         uint32_t elapsed = (uint32_t)(~usecs_remaining + 1) - tmr_sched_icr;
-        double floor_usecs = (sim_gtime() - tmr_sched_gtime) / TMR_MAX_IPUS;
+        double floor_usecs = (double)(sim_gtime64() - tmr_sched_gtime) / TMR_MAX_IPUS;
 
         if (floor_usecs > tmr_sched_period - 1.0)
             floor_usecs = tmr_sched_period - 1.0;
@@ -264,7 +264,7 @@ static void tmr_sched(uint32_t nicr)
 
     tmr_sched_icr = nicr;
     tmr_sched_period = usecs;
-    tmr_sched_gtime = sim_gtime();
+    tmr_sched_gtime = sim_gtime64();
     sim_debug(TMR_DB_SCHED, &tmr_dev, "tmr_sched(nicr=0x%08X-usecs=%.0f) - tps=%d\n", nicr, usecs, clk_tps);
     if (usecs == 10000.0)
         sim_clock_coschedule_tmr(&tmr_unit, TMR_CLK, 1);

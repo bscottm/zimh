@@ -863,6 +863,8 @@ static void test_sim_disk_ramdisk_sim_restore_reads_save_image(void **state)
     assert_int_equal(sim_disk_wrsect(&fixture->sector_unit, 1, write_buf,
                                      &sectors, 1),
                      SCPE_OK);
+    /* A time past 2^53, which a double cannot hold, must survive exactly. */
+    sim_eventq_set_time(((int64_t)1 << 53) + 1, 0xFFFFFFF0u);
     save_state = sim_tmpfile();
     assert_non_null(save_state);
     assert_int_equal(sim_save(save_state), SCPE_OK);
@@ -872,10 +874,14 @@ static void test_sim_disk_ramdisk_sim_restore_reads_save_image(void **state)
                                      &sectors, 1),
                      SCPE_OK);
 
+    sim_eventq_set_time(0, 0);
     rewind(save_state);
     sim_switches = 0;
     assert_int_equal(sim_rest(save_state), SCPE_OK);
     fclose(save_state);
+    assert_true(sim_gtime64() == ((int64_t)1 << 53) + 1);
+    assert_int_equal(sim_grtime(), 0xFFFFFFF0u);
+    sim_eventq_set_time(0, 0);
 
     memset(read_buf, 0, sizeof(read_buf));
     assert_int_equal(sim_disk_rdsect(&fixture->sector_unit, 1, read_buf,

@@ -23,8 +23,8 @@
 
 int32_t sim_burst_count_ = 0; /* private to the burst API in sim_burst.h */
 static SIM_EVENT_HEAP *queue; /* Pending events, or NULL before the first */
-static double burst_end;      /* Time at which the burst count reaches zero */
-static double burst_start;    /* Time at which the current burst began */
+static int64_t burst_end;     /* Time at which the burst count reaches zero */
+static int64_t burst_start;   /* Time at which the current burst began */
 static uint32_t rtime_offset; /* Added to the low 32 bits of time */
 static bool popped_posted;    /* The last popped event was posted */
 
@@ -85,28 +85,30 @@ static int32_t burst_cap(void)
 #endif
 }
 
-double sim_eventq_time(void)
+int64_t sim_eventq_time(void)
 {
-    return burst_end - (double)sim_burst_count_;
+    return burst_end - sim_burst_count_;
 }
 
 uint32_t sim_eventq_rtime(void)
 {
-    return rtime_offset + (uint32_t)(uint64_t)sim_eventq_time();
+    return rtime_offset + (uint32_t)sim_eventq_time();
 }
 
 /* Re-arm the countdown at time `now`: it expires when the earliest event falls
  * due, one idle burst from now if there is none, or at the burst cap if that
  * is sooner (so that an event posted by another thread is seen in time).
  * The caller holds the lock. */
-static void burst_arm(double now)
+static void burst_arm(int64_t now)
 {
     const SIM_UNIT_EVENT *head = (queue != NULL) ? sim_pending_event(queue) : NULL;
-    double end = (head != NULL) ? head->due_time : now + NOQUEUE_WAIT;
+    int64_t end = (head != NULL) ? head->due_time : now + NOQUEUE_WAIT;
     int32_t cap = burst_cap();
 
-    if (cap > 0 && end > now + (double)cap)
-        end = now + (double)cap;
+    if (cap > 0 && end > now + cap)
+        end = now + cap;
+    if (end > now + INT32_MAX) /* no event is queued further ahead, but be safe */
+        end = now + INT32_MAX;
     burst_start = now;
     burst_end = end;
     sim_burst_count_ = (int32_t)(end - now);
@@ -117,8 +119,8 @@ void sim_eventq_reset(void)
     QUEUE_LOCK();
     sim_dispose_event_heap(queue);
     queue = NULL;
-    burst_end = 0.0;
-    burst_start = 0.0;
+    burst_end = 0;
+    burst_start = 0;
     rtime_offset = 0;
     sim_burst_count_ = 0;
 #if defined(SIM_ASYNCH_IO)
@@ -127,27 +129,27 @@ void sim_eventq_reset(void)
     QUEUE_UNLOCK();
 }
 
-void sim_eventq_set_time(double now, uint32_t rtime)
+void sim_eventq_set_time(int64_t now, uint32_t rtime)
 {
-    double shift = now - sim_eventq_time();
+    int64_t shift = now - sim_eventq_time();
 
     QUEUE_LOCK();
     burst_end += shift;
     burst_start += shift;
     for (size_t i = 0; queue != NULL && i < queue->last; i++)
         queue->events[i].due_time += shift;
-    rtime_offset = rtime - (uint32_t)(uint64_t)now;
+    rtime_offset = rtime - (uint32_t)now;
     QUEUE_UNLOCK();
 }
 
 /* Queue `uptr` `delay` instructions after `now`. The caller holds the lock.
  * Returns true if the earliest event is now `uptr`. */
-static bool insert_at(UNIT *uptr, double now, int32_t delay, bool posted)
+static bool insert_at(UNIT *uptr, int64_t now, int32_t delay, bool posted)
 {
     SIM_UNIT_EVENT ev = {0};
 
     ev.unit = uptr;
-    ev.due_time = now + (double)delay;
+    ev.due_time = now + delay;
     ev.posted = posted;
     queue = sim_event_heap_add(queue, &ev, EVENTQ_INITIAL_CAPACITY);
 
@@ -177,7 +179,7 @@ static bool remove_unit(UNIT *uptr, bool *was_head)
 
 void sim_eventq_insert(UNIT *uptr, int32_t delay)
 {
-    double now = sim_eventq_time();
+    int64_t now = sim_eventq_time();
 
     QUEUE_LOCK();
     if (insert_at(uptr, now, delay, false))
@@ -187,7 +189,7 @@ void sim_eventq_insert(UNIT *uptr, int32_t delay)
 
 bool sim_eventq_remove(UNIT *uptr)
 {
-    double now = sim_eventq_time();
+    int64_t now = sim_eventq_time();
     bool was_head;
     bool removed;
 
@@ -212,7 +214,7 @@ void sim_eventq_post(UNIT *uptr, int32_t delay, SIM_POST_KIND kind)
     if (kind == SIM_POST_NOTBEFORE) {
         /* `delay` is a relative-time (rtime) target, as sim_activate_notbefore */
         uint32_t target = (uint32_t)delay;
-        uint32_t rtime_now = rtime_offset + (uint32_t)(uint64_t)burst_start;
+        uint32_t rtime_now = rtime_offset + (uint32_t)burst_start;
 
         delay = (0x80000000u <= target - rtime_now) ? 0 : (int32_t)(target - rtime_now);
     } else {
@@ -233,7 +235,7 @@ void sim_eventq_post(UNIT *uptr, int32_t delay, SIM_POST_KIND kind)
 
 UNIT *sim_eventq_pop_due(void)
 {
-    double now = sim_eventq_time();
+    int64_t now = sim_eventq_time();
     SIM_UNIT_EVENT ev;
     UNIT *uptr = NULL;
 
@@ -257,7 +259,7 @@ bool sim_eventq_popped_posted(void)
 
 void sim_eventq_rearm(void)
 {
-    double now = sim_eventq_time();
+    int64_t now = sim_eventq_time();
 
     QUEUE_LOCK();
     burst_arm(now);
@@ -274,10 +276,10 @@ bool sim_eventq_is_queued(const UNIT *uptr)
     return queued;
 }
 
-bool sim_eventq_remaining(const UNIT *uptr, double *remaining)
+bool sim_eventq_remaining(const UNIT *uptr, int64_t *remaining)
 {
     SIM_UNIT_EVENT ev;
-    double now = sim_eventq_time();
+    int64_t now = sim_eventq_time();
     bool found;
 
     QUEUE_LOCK();

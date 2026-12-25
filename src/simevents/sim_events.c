@@ -328,11 +328,15 @@ bool sim_is_active(UNIT *uptr)
 
 int32_t _sim_activate_queue_time(UNIT *uptr)
 {
-    double remaining;
+    int64_t remaining;
 
     if (!sim_eventq_remaining(uptr, &remaining))
         return 0;
-    return ((remaining > 0.0) ? (int32_t)remaining : 0) + 1; /* overdue counts as due now */
+    if (remaining < 0)
+        remaining = 0; /* overdue counts as due now */
+    else if (remaining > INT32_MAX - 1)
+        remaining = INT32_MAX - 1;
+    return (int32_t)remaining + 1;
 }
 
 int32_t _sim_activate_time(UNIT *uptr)
@@ -364,7 +368,8 @@ double sim_activate_time_usecs(UNIT *uptr)
     return (result >= 0) ? result : 0.0;          /* negative: not active */
 }
 
-/* sim_gtime - return global time
+/* sim_gtime64 - return global time, exact
+   sim_gtime - return global time as a double
    sim_grtime - return global time with rollover
 
    Inputs: none
@@ -372,9 +377,14 @@ double sim_activate_time_usecs(UNIT *uptr)
         time    =       global time
 */
 
-double sim_gtime(void)
+int64_t sim_gtime64(void)
 {
     return sim_eventq_time();
+}
+
+double sim_gtime(void)
+{
+    return (double)sim_eventq_time();
 }
 
 uint32_t sim_grtime(void)

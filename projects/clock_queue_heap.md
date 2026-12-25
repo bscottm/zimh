@@ -236,72 +236,85 @@ one tick early. They now wait `ticks_til_calib` ticks.
 
 ## 64-bit time base
 
-Status: planned. Not started.
+Status: done.
 
-The unit event queue keeps time in `double`: `burst_end`, `burst_start`, each
+The unit event queue kept time in `double`: `burst_end`, `burst_start`, each
 `SIM_UNIT_EVENT::due_time`, and `sim_gtime()` itself. A double holds whole
 numbers exactly only up to 2^53 instructions. That is about 104 days of
-simulated time at 1 GIPS, or under three years at 100 MIPS. Past that point:
+simulated time at 1 GIPS, or under three years at 100 MIPS. Past that point
+`sim_gtime()` stopped counting by ones, two events one instruction apart could
+get the same key (their order then fell to the first-in-first-out tiebreak),
+and `sim_eventq_set_time` rounded again when it shifted the keys.
 
-- `burst_end - sim_burst_count_` rounds, so `sim_gtime()` stops counting by
-  ones.
-- Two events one instruction apart can get the same key, and their order
-  then depends only on the heap's first-in-first-out tiebreak.
-- `sim_eventq_set_time` shifts every key by a double, which rounds again.
+### What changed
 
-Separately, `sim_grtime()` is 32 bits and wraps after 2^32 instructions. That
-is 47 minutes at 1.5 MIPS, but only 43 seconds at 100 MIPS. Its callers rely
-on the wrap: they store it in `uint32_t` or in `UNIT` `int32` fields
-(`LASTT` is `u3`) and subtract modulo 2^32. `sim_activate_notbefore` and
-`SIM_POST_NOTBEFORE` compare an `int32_t` target with a half-window test.
+- **One integer key.** `SIM_UNIT_EVENT::due_time` and `due_gtime` are
+  `int64_t`. All three heaps that use the struct now compare exact integers:
+  the instruction queue counts instructions, the coschedule queues count
+  ticks, and the wallclock queue counts host nanoseconds
+  (`sim_timenow_nsec()`, CLOCK_REALTIME, good until 2262). The heap code
+  itself did not change.
+- **The base clock** (`burst_end`, `burst_start`, `sim_eventq_time()`) is an
+  `int64_t` instruction count. It is signed, not unsigned, on purpose: 2^63
+  instructions is some 290 years at 1 GIPS, differences need no casts, and
+  converting a signed 64-bit integer to double is one instruction on x86-64
+  (the unsigned conversion is a branchy sequence without AVX-512).
+  `burst_arm` also clamps a countdown to `INT32_MAX`, which no queued event
+  can exceed, rather than relying on it.
+- **Readers.** `sim_gtime64()` returns the exact count. `sim_gtime()` stays,
+  as `(double)sim_gtime64()`, for its roughly 40 callers (the
+  `fmod(sim_gtime() / x, ...)` rotational-position macros, the throttle, idle,
+  expect and the debug prefix). `sim_grtime()` stays 32 bits: the low half of
+  the count plus `rtime_offset`, so its callers and the not-before
+  comparisons are unchanged. `sim_eventq_remaining` reports an `int64_t`.
+- **Save/restore.** The time line is written as an exact integer
+  (`PRId64`). Old files wrote `"%.0f"`, which is the same text for any time a
+  double held exactly, so old files still load; `parse_saved_time` reads an
+  integer and falls back to a double for anything else. The rtime stays 32
+  bits. Very old (pre-V3.2) files store a binary double, which is converted.
 
-### Proposal
+Tests: `test_scp_events.c` (time counts by ones past 2^53 and events one
+apart keep their order), `test_minheap.c` (keys one apart past 2^53 pop in
+order), `test_wallclock.c` (due times in nanoseconds), and the save/restore
+round trip in `test_sim_disk.c` (a time past 2^53 survives exactly).
 
-Make the base clock a `uint64_t` instruction count. Everything else derives
-from it:
+### The timer's own instruction times
 
-- `burst_end`, `burst_start` and `due_time` become `uint64_t`. The heap
-  compares integers. `burst_arm` still converts a due time to an `int32_t`
-  countdown, which is safe because no event is more than `INT32_MAX` ahead.
-- A new `sim_gtime64()` (name open) returns the count. At 1 GIPS it wraps
-  after about 585 years.
-- `sim_gtime()` stays and returns `(double)sim_gtime64()`. Its roughly 40
-  callers (the `fmod(sim_gtime() / x, ...)` rotational-position macros, the
-  throttle, idle, expect and the debug prefix) are unchanged. New code and the
-  core move to `sim_gtime64()` as they are touched.
-- `sim_grtime()` stays 32 bits: the low half of the count plus
-  `rtime_offset`. Its callers and the not-before comparisons are unchanged.
-- `sim_eventq_set_time(now, rtime)` takes a `uint64_t` `now` and shifts the
-  keys by a signed 64-bit difference.
-- Save/restore keeps the file format: the saved time stays a double (exact
-  for any session short of 2^53 instructions) and the saved rtime stays 32
-  bits. Restore rounds the double to the count.
+`src/runtime/sim_timer.c` kept four instruction times as doubles:
+`rtc->gtime`, `sim_idle_end_time`, `sim_throt_inst_start` and
+`sim_timer_stop_time`, and `vax_icr.c` kept `tmr_sched_gtime`. They are now
+`int64_t` and read `sim_gtime64()`. Differences are taken as integers and
+only then converted where a rate is computed.
 
-### Touch points
+Two things came out of it:
 
-- `src/simevents/event_queue.c` and the `SIM_UNIT_EVENT` heap
-  (`minheap.{c,h}`): key type and comparison.
-- `src/simevents/wallclock.c`: `sample_gtime` and `instructions_until` mix
-  instruction times with host seconds. Instruction differences become
-  `uint64_t` and are converted to double only where they meet a rate.
-- `src/runtime/sim_timer.c`: `rtc->gtime`, `sim_idle_end_time`,
-  `sim_throt_inst_start` and `sim_timer_stop_time` are instruction times kept
-  as doubles. They can move to `uint64_t` in the same change or after it.
-- `src/core/scp.c` save/restore (around lines 7011 and 7241).
-- Tests: `test_scp_events.c` (time and rtime), `test_minheap.c` (key order
-  near 2^53, which a double cannot tell apart), `test_wallclock.c`, and a
-  save/restore round trip.
+- `sim_idle_cyc_sleep` divided by `delta_rtime / sim_idle_rate_ms`, which is
+  0 when less than one host sleep interval passed between calibrations. As a
+  double that gave infinity, converted to `uint32_t` (undefined); as an
+  integer it would trap, so the division is now skipped then.
+- `SET CLOCK STOP=n` queued the stop unit for `(int32_t)(stop - now)`, which
+  is undefined once the stop time is more than 2^31 instructions away. The
+  stop unit now waits at most `INT32_MAX` instructions at a time and queues
+  itself again until the time comes. The value was also read with
+  `get_uint`, whose `t_value` is 32 bits in most simulators and whose digit
+  loop (`strtotv`) wraps on overflow, so a large stop time silently became a
+  different one. It is now parsed as an `int64_t` and an overflow is an
+  error. `strtotv` still wraps for every other caller; see "Risks and open
+  items".
 
-### Before starting
+The many other consumers of `sim_gtime()` (the terminal multiplexer and
+console pacing times, expect, breakpoints and the debug prefix in `src/`, and
+the simulators) still store doubles. Some of those are saved as registers, so
+changing them changes save files; they belong with the `sim_gtime()` rename.
+
+### Related fixes
 
 Two earlier items touched the same functions and are done: the
 `sim_activate_time*` off-by-one for coscheduled UNITs, and splitting
-`sim_timer_activate_after` (`projects/sim_burst_api.md`).
-
-Fixed while writing this plan: `sim_rtcn_calb` formed its delay products
-(`currd * ticksper`, `based * ticksper`, `10 * currd`) in `int32_t`, which
-overflows once the calibrated rate passes about 2 GIPS. They are now formed
-in 64 bits and saturated by `calb_delay`.
+`sim_timer_activate_after` (`projects/sim_burst_api.md`). `sim_rtcn_calb`
+formed its delay products (`currd * ticksper`, `based * ticksper`,
+`10 * currd`) in `int32_t`, which overflows once the calibrated rate passes
+about 2 GIPS. They are now formed in 64 bits and saturated by `calb_delay`.
 
 ## Risks and open items
 
@@ -310,11 +323,9 @@ in 64 bits and saturated by `calb_delay`.
   queued events (a linear find, as the list had). The suite's wall time did
   not change, but no device-heavy benchmark has been run; do that before
   step 4 relies on cheap cancels.
-- **Key precision.** Keys and `sim_gtime()` are `double`, which holds integer
-  instruction counts exactly up to 2^53 (about 9 x 10^15; roughly three years
-  of simulated time at 100 MIPS). The list's `sim_vm_time` had the same
-  limit. A 64-bit integer key would remove it; the heap compares `double`
-  today. See "64-bit time base" above.
+- **Key precision.** Keys and the base clock are exact `int64_t` counts (see
+  "64-bit time base" above). `sim_gtime()` is a double view of them, exact up
+  to 2^53 instructions.
 - **Delays are 32-bit.** `sim_interval` is `int32_t`, so no event is more than
   `INT_MAX` instructions ahead of "now"; `burst_arm()` relies on that when it
   converts a due time back to a countdown. The activation API still takes raw
@@ -322,13 +333,18 @@ in 64 bits and saturated by `calb_delay`.
   `EVENT_QUEUE_DELAY_TYPES.md`, proposed; removed because the overdue deltas
   it separated no longer exist) remains an option, but is a call-site
   migration across the simulators, not a queue change.
-- **Save/restore.** The saved time is `sim_gtime()`. Restoring sets time with
+- **Save/restore.** The saved time is `sim_gtime64()`, an exact integer. Restoring sets time with
   `sim_eventq_set_time`, which shifts any queued events with it so they keep
   their distance from the present.
 - **`UNIT::time` of a queued UNIT** is now only the delay it was queued with,
   kept for display and for tests; it is no longer the distance to the
   previous event. Nothing in the tree reads it as such.
 - **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is no longer used by the event system.
+- **`strtotv` wraps.** `strtotv` (`scp.c`) accumulates digits in a `t_value`
+  without an overflow check, so `get_uint` and every command that takes a
+  number accept a value too large for the word and use what is left after
+  it wraps. It should report the overflow (and `get_uint` reject it). Not a
+  timer problem, but found here.
 - **Determinism.** The heap must never make instruction-timed events depend
   on host time. Host-time events stay in the wallclock heap, and only the
   poll UNIT crosses over (see `sim_wallclock_min_usec`).

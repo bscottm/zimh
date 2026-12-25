@@ -38,6 +38,10 @@
 /* Microseconds per second. Double. */
 static const double USEC_PER_SEC_d = 1000000.0;
 
+/* Nanoseconds per second. The heap is keyed by host time in nanoseconds
+ * (sim_timenow_nsec), so that keys compare as exact integers. */
+#    define NSEC_PER_SEC 1000000000LL
+
 /* Initial heap capacity; the heap doubles when it fills. */
 #    define WALLCLOCK_INITIAL_CAPACITY 32
 
@@ -73,12 +77,22 @@ static double wallclock_min_usec(void)
     return (sleep_usec > sim_wallclock_min_usec) ? sleep_usec : sim_wallclock_min_usec;
 }
 
-/* Half the host's minimum sleep interval, in seconds. Events this close to
- * being due are activated early and the last fraction of the wait is
+/* Half the host's minimum sleep interval, in nanoseconds. Events this close
+ * to being due are activated early and the last fraction of the wait is
  * finished by counting instructions. */
-static double lookahead_secs(void)
+static int64_t lookahead_nsec(void)
 {
-    return ((double)sim_timer_idle_rate_ms()) * 0.0005;
+    return (int64_t)sim_timer_idle_rate_ms() * 500000;
+}
+
+/* Convert a count to int64_t, saturating instead of overflowing. */
+static int64_t to_int64_sat(double d)
+{
+    if (!(d > -9.0e18))
+        return (d != d) ? 0 : INT64_MIN; /* NaN gives 0 */
+    if (d >= 9.0e18)
+        return INT64_MAX;
+    return (int64_t)d;
 }
 
 /* The poll UNIT waits a number of instructions, so it needs the rate at which
@@ -96,20 +110,21 @@ static double lookahead_secs(void)
 #define UNMEASURED_POLL_INSTR 1000.0
 #define MIN_SAMPLE_SECS 0.0005 /* shorter windows are too noisy to trust */
 
-static double sample_time;  /* Host time of the last rate sample; 0 = none */
-static double sample_gtime; /* Instruction time of the last rate sample */
+static int64_t sample_time;  /* Host time (ns) of the last rate sample; 0 = none */
+static int64_t sample_gtime; /* Instruction time of the last rate sample */
 static double measured_rate; /* Instructions/sec between samples; 0 = unknown */
 
-/* Take a rate sample if enough host time has passed since the last one. */
-static void update_rate(double now)
+/* Take a rate sample if enough host time has passed since the last one.
+ * `now` is host time in nanoseconds. */
+static void update_rate(int64_t now)
 {
-    double gtime = sim_gtime();
+    int64_t gtime = sim_gtime64();
 
-    if (sample_time == 0.0) {
+    if (sample_time == 0) {
         sample_time = now;
         sample_gtime = gtime;
-    } else if (now - sample_time >= MIN_SAMPLE_SECS) {
-        measured_rate = (gtime - sample_gtime) / (now - sample_time);
+    } else if (now - sample_time >= (int64_t)(MIN_SAMPLE_SECS * NSEC_PER_SEC)) {
+        measured_rate = (double)(gtime - sample_gtime) * NSEC_PER_SEC / (double)(now - sample_time);
         sample_time = now;
         sample_gtime = gtime;
     }
@@ -119,8 +134,8 @@ static void update_rate(double now)
  * running, so an old sample would read as a rate of nearly zero. */
 static void reset_rate(void)
 {
-    sample_time = 0.0;
-    sample_gtime = 0.0;
+    sample_time = 0;
+    sample_gtime = 0;
     measured_rate = 0.0;
 }
 
@@ -134,13 +149,13 @@ static double poll_rate(void)
     return calibrated;
 }
 
-/* Instructions that will execute between `now` and `due_time` (both in host
- * seconds) at the current execution rate. Zero if `due_time` has passed. */
-static double instructions_until(double due_time, double now)
+/* Instructions that will execute between `now` and `due_time` (both host
+ * nanoseconds) at the current execution rate. Zero if `due_time` has passed. */
+static double instructions_until(int64_t due_time, int64_t now)
 {
-    double secs = due_time - now;
+    int64_t nsecs = due_time - now;
 
-    return (secs > 0.0) ? secs * poll_rate() : 0.0;
+    return (nsecs > 0) ? (double)nsecs / NSEC_PER_SEC * poll_rate() : 0.0;
 }
 
 /* Clamp an instruction count into the range a UNIT can be activated with. */
@@ -221,10 +236,10 @@ static void arm_poll(void)
         return;
     }
 
-    double now = sim_timenow_double();
+    int64_t now = sim_timenow_nsec();
 
     update_rate(now);
-    inst_delay_d = ceil(instructions_until(root->due_time - lookahead_secs(), now));
+    inst_delay_d = ceil(instructions_until(root->due_time - lookahead_nsec(), now));
     if (inst_delay_d < 1.0)
         inst_delay_d = 1.0;
     if (measured_rate <= 0.0 && inst_delay_d > UNMEASURED_POLL_INSTR)
@@ -235,7 +250,7 @@ static void arm_poll(void)
 /* Move one due event to the normal queue. The UNIT keeps its place in time:
  * it is activated after the instructions that will execute before its real
  * due time, not immediately. */
-static void fire_event(const SIM_UNIT_EVENT *ev, double now)
+static void fire_event(const SIM_UNIT_EVENT *ev, int64_t now)
 {
     UNIT *uptr = ev->unit;
     int32_t inst_delay = clamp_inst_delay(instructions_until(ev->due_time, now));
@@ -251,8 +266,8 @@ static void fire_event(const SIM_UNIT_EVENT *ev, double now)
  * on every pass. */
 static t_stat wallclock_poll_svc(UNIT *uptr)
 {
-    double now = sim_timenow_double();
-    double horizon = now + lookahead_secs();
+    int64_t now = sim_timenow_nsec();
+    int64_t horizon = now + lookahead_nsec();
     SIM_UNIT_EVENT ev;
 
     (void)uptr;
@@ -317,17 +332,16 @@ void sim_wallclock_shutdown(void)
     /* Any wallclock queued events are now migrated to the normal event queue */
     while (wallclock_heap != NULL && sim_pop_event(wallclock_heap, &ev) != NULL) {
         UNIT *uptr = ev.unit;
-        double inst_delay_d = ev.due_gtime - sim_gtime();
+        int64_t inst_left = ev.due_gtime - sim_gtime64();
         int32_t inst_delay;
 
         unbind_hooks(uptr);
-        if (inst_delay_d < 0.0)
-            inst_delay_d = 0.0;
         /* Bound delay to avoid overflow.  */
         /* Long delays are usually canceled before they expire */
-        inst_delay = clamp_inst_delay(inst_delay_d);
-        if ((inst_delay == 0) && (inst_delay_d != 0.0))
-            inst_delay = 1;              /* Minimum non-zero delay is 1 instruction */
+        if (inst_left < 0)
+            inst_delay = 0;
+        else
+            inst_delay = (inst_left > INT32_MAX) ? INT32_MAX : (int32_t)inst_left;
         _sim_activate(uptr, inst_delay); /* queue it now */
     }
 }
@@ -362,7 +376,8 @@ void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr)
                 fprintf(st, " unit %d", (int32_t)(uptr - dptr->units));
         } else
             fprintf(st, "  Unknown");
-        sim_double_to_timespec(&due, tptr->due_time);
+        due.tv_sec = (time_t)(tptr->due_time / NSEC_PER_SEC);
+        due.tv_nsec = (long)(tptr->due_time % NSEC_PER_SEC);
         fprintf(st, " after %s due at %s.%06d\n", sim_fmt_secs(tptr->usec_delay / USEC_PER_SEC_d),
                 sim_timer_format_hms((time_t)due.tv_sec, time_buf, sizeof(time_buf)), (int)(due.tv_nsec / 1000));
     }
@@ -372,21 +387,22 @@ void sim_show_wallclock_queue(FILE *st, DEVICE *dptr, UNIT *uptr)
 bool sim_wallclock_schedule(UNIT *uptr, double usec_delay, t_stat *stat)
 {
     if (usec_delay > wallclock_min_usec()) {
-        double d_now = sim_timenow_double();
+        int64_t now = sim_timenow_nsec();
         double secs = usec_delay / USEC_PER_SEC_d;
         SIM_UNIT_EVENT ev = {0};
 
         ev.unit = uptr;
         ev.usec_delay = usec_delay;
-        ev.due_time = d_now + secs;
-        ev.due_gtime = sim_gtime() + (sim_timer_inst_per_sec() * secs);
+        ev.due_time = now + to_int64_sat(usec_delay * 1000.0);
+        /* Rounded up, so a delay of under one instruction is still one */
+        ev.due_gtime = sim_gtime64() + to_int64_sat(ceil(sim_timer_inst_per_sec() * secs));
         ev.usecs_remaining = uptr->usecs_remaining;
 
         wallclock_insert(&ev);
 
         sim_debug(TIMER_DBG_TIM, &sim_timer_dev,
                   "sim_timer_activate_after(%s, %.0f usecs) - queueing wallclock addition at %.6f\n", sim_uname(uptr),
-                  usec_delay, ev.due_time);
+                  usec_delay, (double)ev.due_time / NSEC_PER_SEC);
 
         bind_hooks(uptr);
         /* Only a new earliest event changes when the poll UNIT must fire. */

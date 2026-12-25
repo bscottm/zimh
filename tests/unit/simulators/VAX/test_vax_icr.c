@@ -22,7 +22,7 @@ int32_t tmr_poll = CLK_DELAY;
 static int test_tick_ack_count;
 static int32_t test_tick_ack_delay;
 static int32_t test_tick_ack_clock;
-static double test_gtime_now;           /* scripted sim_gtime() */
+static int64_t test_gtime_now;          /* scripted sim_gtime64() */
 static double test_usecs_remaining;     /* scripted sim_activate_time_usecs() */
 static bool test_unit_active;           /* is the timer unit on the queue? */
 static double test_activated_usecs;     /* last sim_activate_after_d() */
@@ -36,7 +36,7 @@ static t_stat test_sim_rtcn_tick_ack(uint32_t delay, int32_t clock)
     return SCPE_OK;
 }
 
-static double test_sim_gtime(void)
+static int64_t test_sim_gtime64(void)
 {
     return test_gtime_now;
 }
@@ -79,7 +79,7 @@ static t_stat test_sim_clock_coschedule_tmr(UNIT *uptr, int32_t tmr, int32_t tic
 }
 
 #define sim_rtcn_tick_ack test_sim_rtcn_tick_ack
-#define sim_gtime test_sim_gtime
+#define sim_gtime64 test_sim_gtime64
 #define sim_activate_time_usecs test_sim_activate_time_usecs
 #define sim_cancel test_sim_cancel
 #define sim_is_active test_sim_is_active
@@ -107,11 +107,11 @@ static void reset_timer_state(void)
     tmr_int = 0;
     tmr_sched_icr = 0;
     tmr_sched_period = 0.0;
-    tmr_sched_gtime = 0.0;
+    tmr_sched_gtime = 0;
     test_tick_ack_count = 0;
     test_tick_ack_delay = -1;
     test_tick_ack_clock = -1;
-    test_gtime_now = 0.0;
+    test_gtime_now = 0;
     test_usecs_remaining = 0.0;
     test_unit_active = false;
     test_activated_usecs = 0.0;
@@ -203,7 +203,7 @@ static void test_running_icr_uses_rate_when_larger(void **state)
     reset_timer_state();
     start_timer_from(1);
 
-    test_gtime_now = 103.0;                         /* floor is 12 usec */
+    test_gtime_now = 103;                           /* floor is 12 usec */
     test_usecs_remaining = 4294967295.0 - 500.0;    /* rate says 500 usec */
 
     assert_int_equal(icr_rd(), 1 + 500);
@@ -218,7 +218,7 @@ static void test_running_icr_on_clock_period(void **state)
     reset_timer_state();
     start_timer_from(0xFFFFD8F0); /* 10000 usec period */
 
-    test_gtime_now = 103.0;
+    test_gtime_now = 103;
     test_usecs_remaining = 4000.0;
 
     assert_int_equal((uint32_t)icr_rd(), 0xFFFFD8F0u + 6000u);
@@ -233,7 +233,7 @@ static void test_running_icr_advances_on_fast_host(void **state)
     reset_timer_state();
     start_timer_from(1);
 
-    test_gtime_now = 103.0;
+    test_gtime_now = 103;
     test_usecs_remaining = 4294967295.0;            /* rate says 0 usec */
 
     assert_int_equal(icr_rd(), 1 + 103 / TMR_MAX_IPUS);
@@ -248,7 +248,7 @@ static void test_running_icr_stays_below_overflow(void **state)
     reset_timer_state();
     start_timer_from(0xFFFFD8F0); /* 10000 usec period */
 
-    test_gtime_now = 1.0e9;
+    test_gtime_now = 1000000000;
     test_usecs_remaining = 0.0;
 
     assert_int_equal((uint32_t)icr_rd(), 0xFFFFFFFFu);
@@ -260,7 +260,7 @@ static void test_stopping_timer_latches_icr(void **state)
     (void)state;
     reset_timer_state();
     start_timer_from(1);
-    test_gtime_now = 103.0;
+    test_gtime_now = 103;
     test_usecs_remaining = 4294967295.0;
 
     iccs_wr(0); /* RUN 1 -> 0 */

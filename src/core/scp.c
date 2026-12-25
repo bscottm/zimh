@@ -222,6 +222,7 @@
 #include "simevents/sim_events.h"
 #include "zimh_version.h"
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <setjmp.h>
@@ -7004,11 +7005,11 @@ sim_debug(SIM_DBG_SAVE, &sim_scp_dev, "sim_save ()\n");
 
 /* Don't make changes below without also changing save_vercur above */
 
-fprintf (sfile, "%s\n%s\n%s\n%s\n%s\n%.0f\n",
+fprintf (sfile, "%s\n%s\n%s\n%s\n%s\n%" PRId64 "\n",
     save_vercur,                                        /* [V2.5] save format */
     sim_savename,                                       /* sim name */
     sim_si64, sim_sa64, eth_capabilities(),             /* [V3.5] options */
-    sim_gtime ());                                      /* [V3.2] sim time */
+    sim_gtime64 ());                                    /* [V3.2] sim time */
 {
 uint32_t saved_rtime = sim_grtime ();
 
@@ -7156,6 +7157,24 @@ fclose (rfile);
 return r;
 }
 
+/* The simulation time from a save file's [V3.2+] time line. Files now hold an
+   exact integer; older ones were written with "%.0f", which is an integer too
+   unless the time was so large that it printed otherwise, so anything that is
+   not a plain integer is read as a double. Negative or unreadable gives 0. */
+static int64_t parse_saved_time (const char *buf)
+{
+    char *end;
+    long long whole;
+    double d;
+
+    errno = 0;
+    whole = strtoll (buf, &end, 10);
+    if (end != buf && errno == 0 && (*end == '\0' || isspace ((unsigned char)*end)))
+        return (whole > 0) ? (int64_t)whole : 0;
+    d = strtod (buf, NULL);
+    return (d > 0.0 && d < 9.0e18) ? (int64_t)d : 0;
+}
+
 t_stat sim_rest (FILE *rfile)
 {
 char buf[CBUFSIZE];
@@ -7179,7 +7198,7 @@ bool force_restore = ((sim_switches & SWMASK ('F')) != 0);
 bool dont_detach_attach = ((sim_switches & SWMASK ('D')) != 0);
 bool suppress_warning = ((sim_switches & SWMASK ('Q')) != 0);
 bool warned = false;
-double restored_vm_time = 0.0;
+int64_t restored_vm_time = 0;
 uint32_t restored_rtime = 0;
 
 sim_debug (SIM_DBG_RESTORE, &sim_scp_dev, "sim_rest (force=%d, dont_detach=%d, nowarnings=%d)\n", force_restore, dont_detach_attach, suppress_warning);
@@ -7235,9 +7254,14 @@ if (v35) {                                              /* [V3.5+] options */
     }
 if (v32) {                                              /* [V3.2+] time as string */
     READ_S (buf);
-    sscanf (buf, "%lf", &restored_vm_time);
+    restored_vm_time = parse_saved_time (buf);
     }
-else READ_I (restored_vm_time);                         /* sim time */
+else {                                                  /* sim time, binary double */
+    double old_vm_time = 0.0;
+
+    READ_I (old_vm_time);
+    restored_vm_time = (old_vm_time > 0.0) ? (int64_t)old_vm_time : 0;
+    }
 READ_I (restored_rtime);                                /* [V2.6+] sim rel time */
 sim_eventq_set_time (restored_vm_time, restored_rtime); /* queued events keep their distance */
 if (v40)

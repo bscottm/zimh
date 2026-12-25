@@ -70,6 +70,10 @@
 
 #define NOT_MUX_USING_CODE /* sim_tmxr library provider or agnostic */
 
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+
 #include "sim_defs.h"
 #include "sim_time.h"
 #include "sim_timer_internal.h"
@@ -174,7 +178,7 @@ static uint32_t sim_os_clock_resoluton_ms = 0;
 static uint32_t sim_os_tick_hz = 0;
 static uint32_t sim_idle_stable = SIM_IDLE_STDFLT;
 static uint32_t sim_idle_calib_pct = 100;
-static double sim_timer_stop_time = 0;
+static int64_t sim_timer_stop_time = 0; /* SET CLOCK STOP time, 0 if none */
 static uint32_t sim_rom_delay = 0;
 static uint32_t sim_throt_ms_start = 0;
 static uint32_t sim_throt_ms_stop = 0;
@@ -184,7 +188,7 @@ static uint32_t sim_throt_drift_pct = SIM_THROT_DRIFT_PCT_DFLT;
 static uint32_t sim_throt_state = SIM_THROT_STATE_INIT;
 static double sim_throt_cps;
 static double sim_throt_peak_cps;
-static double sim_throt_inst_start;
+static int64_t sim_throt_inst_start;
 static uint32_t sim_throt_sleep_time = 0;
 static int32_t sim_throt_wait = 0;
 static uint32_t sim_throt_delay = 3;
@@ -438,7 +442,7 @@ t_stat sim_timer_show_idle_mode(FILE *st, UNIT *uptr, int32_t val, const void *d
 
 static uint32_t sim_idle_cyc_ms = 0;    /* Cycles per millisecond while not idling */
 static uint32_t sim_idle_cyc_sleep = 0; /* Cycles per minimum sleep interval */
-static double sim_idle_end_time = 0.0;  /* Time when last idle completed */
+static int64_t sim_idle_end_time = 0;   /* Time when last idle completed */
 
 UNIT sim_stop_unit;                     /* Stop unit                         */
 UNIT sim_internal_timer_unit;           /* Internal calibration timer */
@@ -612,7 +616,7 @@ int32_t sim_rtcn_init_unit_ticks(UNIT *uptr, int32_t time, int32_t tmr, int32_t 
         if (!rtc->clock_unit)
             sim_register_clock_unit_tmr(uptr, tmr);
     }
-    rtc->gtime = sim_gtime();
+    rtc->gtime = sim_gtime64();
     rtc->rtime = sim_is_running ? sim_os_msec() : sim_stop_time;
     rtc->vtime = rtc->rtime;
     rtc->nxintv = 1000;
@@ -665,7 +669,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
 {
     uint32_t new_rtime, delta_rtime, last_idle_pct, catchup_ticks_curr;
     int32_t delta_vtime;
-    double new_gtime;
+    int64_t new_gtime, delta_gtime;
     int32_t new_currd;
     int32_t itmr;
     RTC *rtc;
@@ -770,7 +774,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         ++rtc->clock_calib_gap2big;                                 /* Count statistic */
         rtc->vtime = rtc->rtime;                                    /* sync virtual and real time */
         rtc->nxintv = 1000;                                         /* reset next interval */
-        rtc->gtime = sim_gtime();                                   /* save instruction time */
+        rtc->gtime = sim_gtime64();                                 /* save instruction time */
         rtc->based = rtc->currd;
         if (rtc->clock_catchup_eligible)
             rtc->calib_tick_time += ((double)delta_rtime / 1000.0); /* advance tick time */
@@ -787,7 +791,7 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
         if (last_idle_pct > sim_idle_calib_pct) {
             rtc->rtime = new_rtime;   /* save wall time */
             rtc->vtime += 1000;       /* adv sim time */
-            rtc->gtime = sim_gtime(); /* save instruction time */
+            rtc->gtime = sim_gtime64(); /* save instruction time */
             rtc->based = rtc->currd;
             ++rtc->clock_calib_skip_idle;
             sim_debug(DBG_CAL, &sim_timer_dev, "skipping calibration due to idling (%d%%) - result: %d\n",
@@ -795,17 +799,20 @@ int32_t sim_rtcn_calb(uint32_t ticksper, int32_t tmr)
             return rtc->currd; /* avoid calibrating idle checks */
         }
     }
-    new_gtime = sim_gtime();
+    new_gtime = sim_gtime64();
+    delta_gtime = new_gtime - rtc->gtime;
     if ((last_idle_pct == 0) && (delta_rtime != 0)) {
-        sim_idle_cyc_ms = (uint32_t)((new_gtime - rtc->gtime) / delta_rtime);
-        if ((sim_idle_rate_ms != 0) && (delta_rtime > 1))
-            sim_idle_cyc_sleep = (uint32_t)((new_gtime - rtc->gtime) / (delta_rtime / sim_idle_rate_ms));
+        uint32_t sleeps = (sim_idle_rate_ms != 0) ? delta_rtime / sim_idle_rate_ms : 0;
+
+        sim_idle_cyc_ms = (uint32_t)(delta_gtime / delta_rtime);
+        if ((sleeps != 0) && (delta_rtime > 1))
+            sim_idle_cyc_sleep = (uint32_t)(delta_gtime / sleeps);
     }
     if (catchup_ticks_curr > 0) {
         /* When catchup ticks have occurred, we merely need  */
         /* to divide the number of instructions actually     */
         /* executed by the clock rate.                       */
-        int64_t measured = (int64_t)((new_gtime - rtc->gtime) / ticksper);
+        int64_t measured = delta_gtime / ticksper;
 
         /* avoid excessive swings in the calibrated result */
         if (measured > 10 * (int64_t)rtc->currd)   /* don't swing big too fast */
@@ -1042,7 +1049,7 @@ t_stat sim_show_timers(FILE *st, DEVICE *dptr, UNIT *uptr, int32_t val, const ch
                 fprintf(st, "  Calibs Skip Gap Too Big:   %s\n", sim_fmt_numeric((double)rtc->clock_calib_gap2big));
         }
         if (rtc->gtime)
-            fprintf(st, "  Instruction Time:          %.0f\n", rtc->gtime);
+            fprintf(st, "  Instruction Time:          %" PRId64 "\n", rtc->gtime);
         if (sim_throt_type == SIM_THROT_NONE) {
             fprintf(st, "  Real Time:                 %u\n", rtc->rtime);
             fprintf(st, "  Virtual Time:              %u\n", rtc->vtime);
@@ -1268,6 +1275,49 @@ static t_stat sim_timer_set_idle_pct(int32_t flag, const char *cptr)
     return SCPE_OK;
 }
 
+/* Queue the stop unit for sim_timer_stop_time. A wait is at most INT32_MAX
+   instructions; the stop unit's service queues it again until the time is
+   reached. */
+static void stop_unit_arm(void)
+{
+    int64_t left = sim_timer_stop_time - sim_gtime64();
+
+    sim_activate_abs(&sim_stop_unit, (int32_t)MIN(left, (int64_t)INT32_MAX));
+}
+
+/* Parse a simulation time in decimal, with an optional K (thousand) or M
+   (million) suffix, as get_uint accepts. It is parsed as an int64_t rather
+   than with get_uint, whose t_value is only 32 bits in most simulators and
+   whose digit loop wraps silently on overflow. Returns false if `cptr` is
+   not such a number or it does not fit in an int64_t. */
+static bool parse_sim_time(const char *cptr, int64_t *value)
+{
+    char *end;
+    long long val;
+    int64_t scale = 1;
+
+    while (sim_isspace(*cptr))
+        cptr++;
+    if (!sim_isdigit(*cptr))
+        return false;
+    errno = 0;
+    val = strtoll(cptr, &end, 10);
+    if (errno == ERANGE)
+        return false;
+    while (sim_isspace(*end))
+        end++;
+    if (sim_toupper(*end) == 'K')
+        scale = 1000;
+    else if (sim_toupper(*end) == 'M')
+        scale = 1000000;
+    if (scale != 1)
+        end++;
+    if ((*end != '\0') || (val > INT64_MAX / scale))
+        return false;
+    *value = (int64_t)val * scale;
+    return true;
+}
+
 /* Set stop time */
 
 static t_stat sim_timer_set_stop(int32_t flag, const char *cptr)
@@ -1276,19 +1326,15 @@ static t_stat sim_timer_set_stop(int32_t flag, const char *cptr)
        This implementation does not use every parameter. */
     (void)flag;
 
-    t_stat r;
-    t_value stop_time;
+    int64_t stop_time;
 
-    if (cptr == NULL)
+    if ((cptr == NULL) || !parse_sim_time(cptr, &stop_time))
         return SCPE_ARG;
-    stop_time = get_uint(cptr, 10, T_VALUE_MAX, &r);
-    if (r != SCPE_OK)
-        return r;
-    if (stop_time <= (t_value)sim_gtime())
+    if (stop_time <= sim_gtime64())
         return SCPE_ARG;
     sim_register_internal_device(&sim_stop_dev); /* Register Stop Device */
-    sim_timer_stop_time = (double)stop_time;
-    sim_activate_abs(&sim_stop_unit, (int32_t)(sim_timer_stop_time - sim_gtime()));
+    sim_timer_stop_time = stop_time;
+    stop_unit_arm();
     return SCPE_OK;
 }
 
@@ -1447,7 +1493,7 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
     uint32_t w_ms, w_idle, act_ms;
     int32_t act_cyc;
     static bool in_nowait = false;
-    double cyc_since_idle;
+    int64_t cyc_since_idle;
     RTC *rtc;
 
     if (tmr > SIM_NTIMERS) { /* invalid timer? */
@@ -1552,7 +1598,7 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
     else
         sim_debug(DBG_IDL, &sim_timer_dev, "sleeping for %d ms - pending event on %s in %d %s\n", w_ms,
                   sim_uname(sim_unit_eventq_head()), sim_burst_left(), sim_vm_interval_units);
-    cyc_since_idle = sim_gtime() - sim_idle_end_time; /* time since prior idle */
+    cyc_since_idle = sim_gtime64() - sim_idle_end_time; /* time since prior idle */
     act_ms = sim_idle_ms_sleep(w_ms);                 /* wait */
     rtc->clock_time_idled += act_ms;
     act_cyc = act_ms * sim_idle_cyc_ms;
@@ -1561,7 +1607,7 @@ bool sim_idle(uint32_t tmr, int sin_cyc)
     else
         act_cyc -= (int32_t)cyc_since_idle; /* account for cycles executed */
     sim_burst_consume(act_cyc);  /* count down sim_interval to reflect idle period */
-    sim_idle_end_time = sim_gtime();        /* save idle completed time */
+    sim_idle_end_time = sim_gtime64();      /* save idle completed time */
     if (sim_unit_eventq_head() == NULL)
         sim_debug(DBG_IDL, &sim_timer_dev, "slept for %d ms - pending event in %d %s\n", act_ms, sim_burst_left(),
                   sim_vm_interval_units);
@@ -1764,7 +1810,7 @@ void sim_throt_sched(void)
         if (sim_throt_state == SIM_THROT_STATE_THROTTLE) { /* Previously calibrated? */
             /* Reset recalibration reference times */
             sim_throt_ms_start = sim_os_msec();
-            sim_throt_inst_start = sim_gtime();
+            sim_throt_inst_start = sim_gtime64();
             /* Start with prior calibrated delay */
             sim_activate(&sim_throttle_unit, sim_throt_wait);
         } else {
@@ -1803,7 +1849,7 @@ t_stat sim_throt_svc(UNIT *uptr)
         if ((sim_calb_tmr != -1) && (rtc->hz != 0)) {
             if (rtc->calibrations < sim_throt_delay) {
                 sim_throt_ms_start = sim_os_msec();
-                sim_throt_inst_start = sim_gtime();
+                sim_throt_inst_start = sim_gtime64();
                 sim_debug(DBG_THR, &sim_timer_dev, "sim_throt_svc(INIT) Deferring until stable (%d more seconds)\n",
                           (int)(sim_throt_delay - rtc->calibrations));
                 return sim_activate(uptr, rtc->hz * rtc->currd);
@@ -1819,7 +1865,7 @@ t_stat sim_throt_svc(UNIT *uptr)
                       "sim_throt_svc(INIT) Calibrated timer not available. Falling back to legacy method\n");
         sim_idle_ms_sleep(sim_idle_rate_ms);   /* start on a tick boundary to calibrate */
         sim_throt_ms_start = sim_os_msec();
-        sim_throt_inst_start = sim_gtime();
+        sim_throt_inst_start = sim_gtime64();
         if (sim_throt_type != SIM_THROT_SPC) { /* dynamic? */
             switch (sim_throt_type) {
             case SIM_THROT_PCT:
@@ -1844,7 +1890,7 @@ t_stat sim_throt_svc(UNIT *uptr)
     case SIM_THROT_STATE_TIME: /* take final reading */
         sim_throt_ms_stop = sim_os_msec();
         delta_ms = sim_throt_ms_stop - sim_throt_ms_start;
-        delta_inst = sim_gtime() - sim_throt_inst_start;
+        delta_inst = (double)(sim_gtime64() - sim_throt_inst_start);
         if (delta_ms < SIM_THROT_MSMIN) {               /* not enough time? */
             if (delta_inst >= 100000000.0) {            /* too many inst? */
                 sim_throt_state = SIM_THROT_STATE_INIT; /* fails in 32b! */
@@ -1856,7 +1902,7 @@ t_stat sim_throt_svc(UNIT *uptr)
             sim_debug(DBG_THR, &sim_timer_dev, "sim_throt_svc() Not enough time.  %d ms executing %.f %s.\n",
                       (int)delta_ms, delta_inst, sim_vm_interval_units);
             sim_throt_wait = (int32_t)(delta_inst * SIM_THROT_WMUL);
-            sim_throt_inst_start = sim_gtime();
+            sim_throt_inst_start = sim_gtime64();
             sim_idle_ms_sleep(sim_idle_rate_ms);  /* start on a tick boundary to calibrate */
             sim_throt_ms_start = sim_os_msec();
         } else {                                  /* long enough */
@@ -1912,7 +1958,7 @@ t_stat sim_throt_svc(UNIT *uptr)
                           sim_throt_sleep_time, a_cps, d_cps, sim_throt_wait);
             }
             sim_throt_ms_start = sim_throt_ms_stop;
-            sim_throt_inst_start = sim_gtime();
+            sim_throt_inst_start = sim_gtime64();
             sim_throt_state = SIM_THROT_STATE_THROTTLE;
             sim_debug(DBG_THR, &sim_timer_dev,
                       "sim_throt_svc() Throttle values a_cps = %f, d_cps = %f, wait = %d, sleep = %d ms\n", a_cps,
@@ -1926,7 +1972,7 @@ t_stat sim_throt_svc(UNIT *uptr)
         sim_idle_ms_sleep(sim_throt_sleep_time);
         delta_ms = sim_os_msec() - sim_throt_ms_start;
         if (delta_ms >= 10000) {   /* recompute every 10 sec */
-            double delta_insts = sim_gtime() - sim_throt_inst_start;
+            double delta_insts = (double)(sim_gtime64() - sim_throt_inst_start);
 
             a_cps = (delta_insts * 1000.0) / (double)delta_ms;
             if (sim_throt_type != SIM_THROT_SPC) {    /* when not dynamic throttling */
@@ -1970,14 +2016,14 @@ t_stat sim_throt_svc(UNIT *uptr)
                               a_cps, d_cps, sim_throt_wait, sim_throt_sleep_time);
                     sim_throt_cps = d_cps; /* save the desired rate */
                     sim_throt_ms_start = sim_os_msec();
-                    sim_throt_inst_start = sim_gtime();
+                    sim_throt_inst_start = sim_gtime64();
                 }
             } else { /* record instruction rate */
                 sim_throt_cps = (int32_t)a_cps;
                 sim_debug(DBG_THR, &sim_timer_dev,
                           "sim_throt_svc() Recalibrating Special %d/%u Cycles Per Second of %f\n", sim_throt_wait,
                           sim_throt_sleep_time, sim_throt_cps);
-                sim_throt_inst_start = sim_gtime();
+                sim_throt_inst_start = sim_gtime64();
                 sim_throt_ms_start = sim_os_msec();
             }
         }
@@ -2003,7 +2049,7 @@ static void _sim_timer_adjust_cal(void)
             rtc->ticks = rtc->hz - 1;                        /* force clock calibration on next tick */
             rtc->rtime = sim_throt_ms_start - 1000 +
                          1000 / rtc->hz; /* adjust calibration parameters to reflect throttled rate */
-            rtc->gtime = sim_throt_inst_start - sim_throt_cps + sim_throt_cps / rtc->hz;
+            rtc->gtime = sim_throt_inst_start + (int64_t)(sim_throt_cps / rtc->hz - sim_throt_cps);
             rtc->nxintv = 1000;
             rtc->based = rtc->currd;
 
@@ -2089,12 +2135,14 @@ t_stat sim_timer_tick_svc(UNIT *uptr)
     return stat;
 }
 
+/* Stop the simulator. The stop unit, queued by SET CLOCK STOP, waits again
+   instead when its stop time is more than one wait away. */
 t_stat sim_timer_stop_svc(UNIT *uptr)
 {
-    /* Generic unit service signature.
-       This implementation does not use every parameter. */
-    (void)uptr;
-
+    if ((uptr == &sim_stop_unit) && (sim_timer_stop_time > sim_gtime64())) {
+        stop_unit_arm();
+        return SCPE_OK;
+    }
     return SCPE_STOP;
 }
 
@@ -2246,6 +2294,16 @@ double sim_timenow_double(void)
 
     sim_clock_gettime(CLOCK_REALTIME, &now);
     return sim_timespec_to_double(&now);
+}
+
+/* The host's CLOCK_REALTIME in nanoseconds since the epoch: exact, where the
+   double form above keeps only about a quarter microsecond. Good until 2262. */
+int64_t sim_timenow_nsec(void)
+{
+    struct timespec now;
+
+    sim_clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
 /*
@@ -2400,7 +2458,7 @@ static t_stat sim_timer_clock_reset(DEVICE *dptr)
 void sim_start_timer_services(void)
 {
     int32_t tmr;
-    uint32_t sim_prompt_time = (sim_gtime() > 0) ? (sim_os_msec() - sim_stop_time) : 0;
+    uint32_t sim_prompt_time = (sim_gtime64() > 0) ? (sim_os_msec() - sim_stop_time) : 0;
     int32_t registered_units = 0;
 
     sim_time_at_sim_prompt += (((double)sim_prompt_time) / 1000.0);
@@ -2431,8 +2489,8 @@ void sim_start_timer_services(void)
             sim_activate(&SIM_INTERNAL_UNIT, sim_internal_timer_time);
         }
     }
-    if (sim_timer_stop_time > sim_gtime())
-        sim_activate_abs(&sim_stop_unit, (int32_t)(sim_timer_stop_time - sim_gtime()));
+    if (sim_timer_stop_time > sim_gtime64())
+        stop_unit_arm();
 }
 
 void sim_stop_timer_services(void)
@@ -2877,13 +2935,13 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
         SIM_UNIT_EVENT tptr;
 
         if (sim_wallclock_find(uptr, &tptr)) {
-            double d_result = tptr.due_gtime - sim_gtime();
+            int64_t left = tptr.due_gtime - sim_gtime64();
 
-            if (d_result < 0.0)
-                d_result = 0.0;
-            if (d_result > (double)0x7FFFFFFE)
-                d_result = (double)0x7FFFFFFE;
-            return ((int32_t)d_result) + 1;
+            if (left < 0)
+                left = 0;
+            if (left > INT32_MAX - 1)
+                left = INT32_MAX - 1;
+            return (int32_t)left + 1;
         }
     }
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
@@ -2924,7 +2982,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
         SIM_UNIT_EVENT tptr;
 
         if (sim_wallclock_find(uptr, &tptr)) {
-            result = tptr.due_gtime - sim_gtime();
+            result = (double)(tptr.due_gtime - sim_gtime64());
             if (result < 0.0)
                 result = 0.0;
             result = tptr.usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec_assumed())) + 1;
