@@ -538,7 +538,7 @@ static void test_set_time_keeps_distances(void **state)
     assert_int_equal(sim_activate(unit_at(0), 10), SCPE_OK);
     assert_int_equal(sim_activate(unit_at(1), 25), SCPE_OK);
 
-    sim_eventq_set_time(1000.0, 5);
+    sim_eventq_set_time(1000, 5);
 
     assert_float_equal(sim_gtime(), 1000.0, 0.0);
     assert_int_equal(sim_grtime(), 5);
@@ -554,13 +554,36 @@ static void test_rtime_rolls_over(void **state)
 {
     (void)state;
 
-    sim_eventq_set_time(4294967296.0 + 7.0, 100);
+    sim_eventq_set_time(((int64_t)1 << 32) + 7, 100);
     assert_int_equal(sim_grtime(), 100);
     sim_burst_consume(5);
     assert_int_equal(sim_grtime(), 105);
-    sim_eventq_set_time(4294967296.0 - 2.0, 0xFFFFFFFEu);
+    sim_eventq_set_time(((int64_t)1 << 32) - 2, 0xFFFFFFFEu);
     sim_burst_consume(5);
     assert_int_equal(sim_grtime(), 3);
+}
+
+/* Past 2^53 instructions a double can no longer count by ones. Time is an
+ * integer, so it still does, and events one instruction apart keep their
+ * order and their distance. */
+static void test_time_is_exact_past_2_53(void **state)
+{
+    const int64_t big = (int64_t)1 << 53;
+
+    (void)state;
+
+    sim_eventq_set_time(big, 0);
+    assert_int_equal(sim_activate(unit_at(1), 2), SCPE_OK);
+    assert_int_equal(sim_activate(unit_at(0), 1), SCPE_OK);
+    sim_burst_consume(1);
+    assert_true(sim_gtime64() == big + 1);
+    assert_int_equal(sim_grtime(), 1);
+    assert_int_equal(sim_activate_time(unit_at(1)), 2);
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(0));
+    assert_int_equal(sim_process_event(), SCPE_OK);
+    assert_int_equal(service_calls, 1);
+    assert_ptr_equal(sim_unit_eventq_head(), unit_at(1));
+    assert_int_equal(sim_burst_left(), 1);
 }
 
 /* Expiring the burst when the check is late keeps the time (so nothing is lost)
@@ -664,7 +687,7 @@ static void test_cancel_all_events(void **state)
  * question about it has the empty answer. */
 static void test_unused_queue_answers_empty(void **state)
 {
-    double remaining = 0.0;
+    int64_t remaining = 0;
 
     (void)state;
 
@@ -680,7 +703,7 @@ static void test_unused_queue_answers_empty(void **state)
  * about one, however many others are queued. */
 static void test_unqueued_unit_is_not_found(void **state)
 {
-    double remaining = 0.0;
+    int64_t remaining = 0;
 
     (void)state;
 
@@ -688,7 +711,7 @@ static void test_unqueued_unit_is_not_found(void **state)
     assert_false(sim_eventq_remove(unit_at(1)));
     assert_false(sim_eventq_remaining(unit_at(1), &remaining));
     assert_true(sim_eventq_remaining(unit_at(0), &remaining));
-    assert_float_equal(remaining, 10.0, 0.0);
+    assert_true(remaining == 10);
     assert_int_equal(sim_burst_left(), 10);
 }
 
@@ -791,6 +814,7 @@ int main(void)
         EVENT_TEST(test_events_queued_by_service_wait_their_turn),
         EVENT_TEST(test_set_time_keeps_distances),
         EVENT_TEST(test_rtime_rolls_over),
+        EVENT_TEST(test_time_is_exact_past_2_53),
         EVENT_TEST(test_burst_expire_keeps_time_when_late),
         EVENT_TEST(test_burst_expire_does_not_run_events_that_are_not_due),
         EVENT_TEST(test_interrupt_handler_ends_burst_and_stops),

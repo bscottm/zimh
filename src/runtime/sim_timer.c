@@ -2248,6 +2248,16 @@ double sim_timenow_double(void)
     return sim_timespec_to_double(&now);
 }
 
+/* The host's CLOCK_REALTIME in nanoseconds since the epoch: exact, where the
+   double form above keeps only about a quarter microsecond. Good until 2262. */
+int64_t sim_timenow_nsec(void)
+{
+    struct timespec now;
+
+    sim_clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
 /*
    In the event that there are no active calibrated clock devices,
    no instruction rate calibration will be performed.  This is more
@@ -2877,13 +2887,13 @@ int32_t _sim_timer_activate_time(UNIT *uptr)
         SIM_UNIT_EVENT tptr;
 
         if (sim_wallclock_find(uptr, &tptr)) {
-            double d_result = tptr.due_gtime - sim_gtime();
+            int64_t left = tptr.due_gtime - sim_gtime64();
 
-            if (d_result < 0.0)
-                d_result = 0.0;
-            if (d_result > (double)0x7FFFFFFE)
-                d_result = (double)0x7FFFFFFE;
-            return ((int32_t)d_result) + 1;
+            if (left < 0)
+                left = 0;
+            if (left > INT32_MAX - 1)
+                left = INT32_MAX - 1;
+            return (int32_t)left + 1;
         }
     }
     for (tmr = 0; tmr <= SIM_NTIMERS; tmr++) {
@@ -2924,7 +2934,7 @@ double sim_timer_activate_time_usecs(UNIT *uptr)
         SIM_UNIT_EVENT tptr;
 
         if (sim_wallclock_find(uptr, &tptr)) {
-            result = tptr.due_gtime - sim_gtime();
+            result = (double)(tptr.due_gtime - sim_gtime64());
             if (result < 0.0)
                 result = 0.0;
             result = tptr.usecs_remaining + (1000000.0 * (result / sim_timer_inst_per_sec_assumed())) + 1;

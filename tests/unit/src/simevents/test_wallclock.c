@@ -269,7 +269,7 @@ static void test_schedule_queues_long_delay(void **state)
 {
     UNIT *uptr = &fixture->target_units[3];
     SIM_UNIT_EVENT ev;
-    double gtime_before = sim_gtime();
+    int64_t gtime_before = sim_gtime64();
 
     (void)state;
 
@@ -278,8 +278,9 @@ static void test_schedule_queues_long_delay(void **state)
 
     assert_true(sim_wallclock_find(uptr, &ev));
     assert_ptr_equal(ev.unit, uptr);
-    assert_float_equal(ev.due_time, BASE_SECS + 0.5, 1e-9);
-    assert_float_equal(ev.due_gtime - gtime_before, 5000.0, 0.001);
+    /* Host time in nanoseconds: BASE_SECS plus half a second, exactly. */
+    assert_true(ev.due_time == (int64_t)BASE_SECS * 1000000000 + 500000000);
+    assert_true(ev.due_gtime - gtime_before == 5000);
     assert_float_equal(ev.usec_delay, 500000.0, 1e-9);
     assert_float_equal(ev.usecs_remaining, 123.0, 1e-9);
 

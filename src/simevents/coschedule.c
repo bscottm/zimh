@@ -14,11 +14,11 @@
 /* Ticks from now until an event falls due, never negative. */
 static int32_t ticks_until(const SIM_COSCHED *q, const SIM_UNIT_EVENT *ev)
 {
-    double left = ev->due_time - (double)q->tick;
+    int64_t left = ev->due_time - (int64_t)q->tick;
 
-    if (left <= 0.0)
+    if (left <= 0)
         return 0;
-    return (left >= (double)INT32_MAX) ? INT32_MAX : (int32_t)left;
+    return (left >= INT32_MAX) ? INT32_MAX : (int32_t)left;
 }
 
 void sim_cosched_add(SIM_COSCHED *q, UNIT *uptr, int32_t ticks)
@@ -28,7 +28,7 @@ void sim_cosched_add(SIM_COSCHED *q, UNIT *uptr, int32_t ticks)
     if (ticks < 0)
         ticks = 0;
     ev.unit = uptr;
-    ev.due_time = (double)q->tick + (double)ticks;
+    ev.due_time = (int64_t)q->tick + ticks;
     q->heap = sim_event_heap_add(q->heap, &ev, COSCHED_INITIAL_CAPACITY);
 }
 
@@ -75,7 +75,7 @@ bool sim_cosched_has_due(const SIM_COSCHED *q)
 {
     const SIM_UNIT_EVENT *root = (q->heap == NULL) ? NULL : sim_pending_event(q->heap);
 
-    return root != NULL && root->due_time <= (double)q->tick;
+    return root != NULL && root->due_time <= (int64_t)q->tick;
 }
 
 size_t sim_cosched_take_due(SIM_COSCHED *q, UNIT **out, size_t max)

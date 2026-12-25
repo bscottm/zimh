@@ -65,6 +65,7 @@ bool sim_timer_init (void);
 void sim_timespec_diff (struct timespec *diff, struct timespec *min, struct timespec *sub);
 int sim_timer_deadline_msec (struct timespec *deadline, uint_t msec);
 double sim_timenow_double (void);
+int64_t sim_timenow_nsec (void);
 int32_t sim_rtcn_init (int32_t time, int32_t tmr);
 int32_t sim_rtcn_init_unit (UNIT *uptr, int32_t time, int32_t tmr);
 int32_t sim_rtcn_init_unit_ticks (UNIT *uptr, int32_t time, int32_t tmr, int32_t ticksper);
