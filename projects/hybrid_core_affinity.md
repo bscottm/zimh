@@ -52,10 +52,10 @@ core they land on.
      already takes a callback table, so a speed-class callback fits).
 3. Add an escape hatch such as `ZIMH_NO_CPU_PINNING=1` so CI and users can
    turn pinning off when diagnosing this class of problem.
-4. Open question: the Ubuntu-only `EVKAA` failure
-   (`Test # 13, Subtest # 04, ICR is incorrect`) is not explained by the
-   run limit. Retest after item 3 exists, with pinning on and off, on the
-   Ubuntu pipeline.
+4. **Closed.** The Ubuntu-only `EVKAA` failure
+   (`Test # 13, Subtest # 04, ICR is incorrect`) has not been seen since the
+   VAX 8600 fix, so it is not treated as an affinity problem. Item 3 stays
+   useful if a failure of this class comes back.
 5. **Done.** Report the affinity. `SHOW VERSION` (and the debug-log header)
    prints the host's CPUs, whether threads can be pinned, and the CPUs
    assigned to the main, I/O and SDL threads, through
