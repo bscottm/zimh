@@ -208,11 +208,13 @@ deleted from `sim_defs.h`.
   coscheduled.
 - **Migration.** Clock stop, clock change and clock deregistration share one
   helper, `cosched_migrate`.
-- **Unused UNIT field.** Nothing in the event system links through
-  `UNIT::next` any more. Removing it changes the UNIT layout (see
-  `projects/unit_layout_dependency.md`), and some simulators may use the field
-  for their own lists, so it stays for now, marked unused. Check the
-  simulators, then remove it.
+- **`UNIT::next` removed.** Nothing in the event system linked through it any
+  more, and no simulator used it (every `->next` and `.next` in the tree
+  belongs to some other struct). It was the first field, so `UDATA` lost its
+  leading `NULL`; every UNIT in the tree is initialized through `UDATA` or by
+  name, so no initializer needed changing. The layout of every field moved by
+  one pointer, which is harmless because each simulator compiles its own
+  core library (`projects/unit_layout_dependency.md`).
 
 Two old defects came out of the rewrite and are listed here because they
 changed:
@@ -339,7 +341,7 @@ about 2 GIPS. They are now formed in 64 bits and saturated by `calb_delay`.
 - **`UNIT::time` of a queued UNIT** is now only the delay it was queued with,
   kept for display and for tests; it is no longer the distance to the
   previous event. Nothing in the tree reads it as such.
-- **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is no longer used by the event system.
+- **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is gone.
 - **`strtotv` wraps.** `strtotv` (`scp.c`) accumulates digits in a `t_value`
   without an overflow check, so `get_uint` and every command that takes a
   number accept a value too large for the word and use what is left after

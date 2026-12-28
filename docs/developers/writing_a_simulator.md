@@ -1584,7 +1584,6 @@ Units are allocated as a contiguous array. Each unit is defined with a
 
 ```c
 struct UNIT {
-    UNIT *next;                         /* next active */
     t_stat (*action)(UNIT *up);         /* action routine */
     char *filename;                     /* open file name */
     FILE *fileref;                      /* file reference */
@@ -1613,21 +1612,25 @@ struct UNIT {
     size_t recsize;                     /* tape specific info */
     t_addr tape_eom;                    /* tape specific info */
     bool (*cancel)(UNIT *);
+    bool event_queued;                  /* on the instruction event queue */
     double usecs_remaining;             /* time balance for long delays */
     char *uname;                        /* unit name */
     DEVICE *dptr;                       /* DEVICE linkage (backpointer) */
     uint32_t dctrl;                     /* debug control */
+    bool (*a_is_active)(UNIT *);        /* pending event held elsewhere */
 #ifdef SIM_ASYNCH_IO
     void (*a_check_completion)(UNIT *);
-    bool (*a_is_active)(UNIT *);
     bool a_polling_now;                 /* polling active flag */
     int32_t a_poll_waiter_count;        /* count of polling waiters */
-    double a_due_time;                  /* due time for timer event */
-    double a_due_gtime;                 /* due time in instructions */
-    double a_usec_delay;                /* time delay for timer event */
 #endif
 };
 ```
+
+The event queues do not link `UNIT`s together. Pending events are kept
+in heaps owned by the timing code (see
+[Timer Services](timer_services.md)); `event_queued` is set only by the
+instruction event queue so that `sim_is_active` is fast. A VM must not
+write either field.
 
 The commonly used simulator-accessible fields are the following. The
 full structure also contains runtime, library-specific, and conditional
@@ -1635,13 +1638,12 @@ asynchronous I/O support fields.
 
 | name          | description                                                 |
 |---------------|-------------------------------------------------------------|
-| `next`        | pointer to next unit in active queue, `NULL` if none.                          |
 | `action`      | address of unit time-out service routine.                                      |
 | `filename`    | pointer to name of attached file, `NULL` if none.                              |
 | `fileref`     | pointer to FILE structure of attached file, `NULL` if none.                    |
 | `filebuf2`    | copy of initial memory buffer, `NULL` if none.                                 |
 | `hwmark`      | buffered devices only; highest modified address, + 1.                          |
-| `time`        | increment until time-out beyond previous unit in active queue.                 |
+| `time`        | owned by SCP: the delay the unit was queued with, 0 when it is not queued.     |
 | `flags`       | unit flags.                                                                    |
 | `dynflags`    | dynamic flags.                                                                 |
 | `capac`       | unit capacity, 0 if variable.                                                  |
