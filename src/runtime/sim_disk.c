@@ -309,8 +309,19 @@ static THREAD_FUNC_DEFN(_disk_io)
 
     // ctx->io_lock retained on entry to the loop.
     while (ctx->asynch_io) {
+        struct disk_context *ctx2 = ctx;
+
         // condition wait releases ctx->io_lock until signal, when reacquired.
         sim_cond_wait(&ctx->io_cond, &ctx->io_lock);
+
+        if (ctx != ctx2) {
+            fprintf(stderr, "_disk_io: after cond wait ctx != ctx2\n");
+            abort();
+        } else if (!sim_thread_equal(sim_thread_self(), ctx->io_thread)) {
+            /* pthread_t is opaque (a struct on Windows): it cannot be printed */
+            fprintf(stderr, "_disk_io: after cond wait, ctx->io_thread != sim_thread_self()\n");
+            abort();
+        }
 
         switch (ctx->io_dop) {
         case DOP_DONE:
@@ -318,7 +329,6 @@ static THREAD_FUNC_DEFN(_disk_io)
             sim_mutex_unlock(&ctx->io_lock);
 
             sim_debug_unit(ctx->dbit, uptr, "_disk_io(unit=%d) exiting\n", (int)(uptr - ctx->dptr->units));
-
             return THREAD_FUNC_RETURN(0);
 
         case DOP_RSEC:
@@ -738,13 +748,13 @@ return SCPE_NOFNC;
 struct disk_context *ctx = (struct disk_context *)uptr->disk_ctx;
 
 /* make sure device exists */
-if (!ctx) return SCPE_UNATT;
+if (ctx == NULL)
+    return SCPE_UNATT;
 
 sim_debug_unit (ctx->dbit, uptr, "sim_disk_clr_async(unit=%d)\n", (int)(uptr - ctx->dptr->units));
 
 if (ctx->asynch_io) {
     sim_mutex_lock (&ctx->io_lock);
-    ctx->asynch_io = 0;
     ctx->io_dop = DOP_DONE;
     sim_cond_signal (&ctx->io_cond);
     sim_mutex_unlock (&ctx->io_lock);
@@ -752,6 +762,8 @@ if (ctx->asynch_io) {
     sim_mutex_destroy (&ctx->io_lock);
     sim_cond_destroy (&ctx->io_cond);
     sim_cond_destroy (&ctx->io_done);
+
+    ctx->asynch_io = 0;
     }
 return SCPE_OK;
 #endif
@@ -3576,12 +3588,15 @@ if (!ramdisk_attach && ((uptr->flags & UNIT_RO) == 0)) {
     sim_quiet = 1;
     get_filesystem_size (uptr, &readonly);
     if (readonly) {
+        t_stat retval;
+
         sim_disk_detach (uptr);
         sim_switches |= SWMASK ('R');
-        sim_disk_attach_ex2 (uptr, cptr, sector_size, xfer_element_size, dontchangecapac,
-                            dbit, dtype, pdp11tracksize, completion_delay, drivetypes,
-                            reserved_sectors);
-
+        retval = sim_disk_attach_ex2 (uptr, cptr, sector_size, xfer_element_size, dontchangecapac,
+                                      dbit, dtype, pdp11tracksize, completion_delay, drivetypes,
+                                      reserved_sectors);
+        sim_quiet = saved_quiet;
+        return retval;
         }
     sim_quiet = saved_quiet;
     }
