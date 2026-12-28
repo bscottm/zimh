@@ -677,7 +677,9 @@ on the active queue. The CPU counts down the waiting period. When the
 waiting period has expired, `sim_process_event()` removes the unit
 from the active queue and calls a device subroutine. A device may also
 cancel an outstanding timed operation and query the state of the
-queue. The timing subroutines are:
+queue. [Timer Services](timer_services.md) explains the three ways a
+unit can wait (instructions, clock ticks and host time), what a clock
+tick is, and summarizes the API. The timing subroutines are:
 
 - `t_stat sim_activate(UNIT *uptr, int32_t wait)`. This routine places
   the specified unit on the active queue with the specified waiting
@@ -733,14 +735,19 @@ queue. The timing subroutines are:
   is in the active queue. If it is, the routine returns `true`; if it
   is not, the routine returns `false`.
 
-- `int32_t sim_activate_time(UNIT *uptr)`. This routine returns the time the device has remaining in the queue + 1. If it is not pending, the routine returns 0.
+- `int32_t sim_activate_time(UNIT *uptr)`. This routine returns the
+  time the device has remaining in the queue + 1. If it is not pending,
+  the routine returns 0.
 
 - `double sim_activate_time_usecs(UNIT *uptr)`. This routine returns
   the wall clock time in usecs the device has remaining in the
-  queue + 1. If the unit is not pending, the routine returns 0.
+  queue. If the unit is not pending, the routine returns 0.
 
-- `double sim_gtime(void)`. This routine returns the time elapsed since
-  the last RUN or BOOT command.
+- `int64_t sim_gtime64(void)`. This routine returns the time elapsed
+  since the last RUN or BOOT command, as an exact count.
+
+- `double sim_gtime(void)`. This routine returns the same time as a
+  `double`.
 
 - `uint32_t sim_grtime(void)`. This routine returns the low-order 32b of
   the time elapsed since the last RUN or BOOT command.
@@ -947,15 +954,15 @@ with some multiple of the clock tick interval.
 
 - `t_stat sim_clock_coschedule(UNIT *uptr, int32_t interval)` – This
   routine places the specified unit on the active queue behind the
-  default timer at the specified interval rounded up to a whole number
-  of timer ticks. An interval value 0 is legal; negative intervals
+  default timer at the specified interval rounded to the nearest whole
+  number of timer ticks. An interval value 0 is legal; negative intervals
   cause an error. If the unit is already active, the active queue is
   not changed, and no error occurs.
 
 - `t_stat sim_clock_coschedule_abs(UNIT *uptr, int32_t interval)` – This
   routine places the specified unit on the active queue behind the
-  default timer at the specified interval rounded up to a whole number
-  of timer ticks. An interval value 0 is legal; negative intervals
+  default timer at the specified interval rounded to the nearest whole
+  number of timer ticks. An interval value 0 is legal; negative intervals
   cause an error. If the unit is already active, the specified waiting
   period overrides the currently pending waiting period.
 
