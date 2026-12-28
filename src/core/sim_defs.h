@@ -403,7 +403,6 @@ typedef enum {
 */
 
 struct UNIT {
-    UNIT *next;                 /* unused; the event queues no longer link UNITs */
     t_stat (*action)(UNIT *up); /* action routine */
     char *filename;             /* open file name */
     FILE *fileref;              /* file reference */
@@ -747,7 +746,7 @@ struct MEMFILE {
 
  */
 
-#    define UDATA(act, fl, cap) NULL, act, NULL, NULL, NULL, NULL, 0, 0, (fl), 0, (cap), 0, NULL, 0, 0
+#    define UDATA(act, fl, cap) act, NULL, NULL, NULL, NULL, 0, 0, (fl), 0, (cap), 0, NULL, 0, 0
 
 /* Register initialization macros.
 
