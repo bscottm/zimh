@@ -21,7 +21,7 @@ typedef struct RTC {
     uint32_t last_hz;             /* prior tick rate */
     uint32_t rtime;               /* real time (usecs) */
     uint32_t vtime;               /* virtual time (usecs) */
-    double gtime;                 /* instruction time */
+    int64_t gtime;                /* instruction time */
     uint32_t nxintv;              /* next interval */
     int32_t based;                /* base delay */
     int32_t currd;                /* current delay */
@@ -61,7 +61,7 @@ struct sim_timer_throttle_test_state {
     uint32_t state;
     double cps;
     double peak_cps;
-    double inst_start;
+    int64_t inst_start;
     uint32_t sleep_time;
     int32_t wait;
 };

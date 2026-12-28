@@ -588,7 +588,7 @@ static void test_sim_rtcn_calb_updates_at_one_second_boundary (void **state)
     rtc->ticks = 99;
     rtc->rtime = 1000;
     rtc->vtime = 1000;
-    rtc->gtime = sim_gtime ();
+    rtc->gtime = sim_gtime64 ();
     simh_test_clock_values[0] = (struct timespec){.tv_sec = 2,
                                                   .tv_nsec = 0};
     simh_test_clock_value_count = 1;
@@ -617,7 +617,7 @@ static void test_sim_rtcn_calb_derives_other_delays_without_overflow (
     rtc->rtime = 1000;
     rtc->vtime = 1000;
     rtc->based = rtc->currd = 30000000;
-    rtc->gtime = sim_gtime ();
+    rtc->gtime = sim_gtime64 ();
     rtcs[1].hz = 1000;
     rtcs[2].hz = 1;
     simh_test_clock_values[0] = (struct timespec){.tv_sec = 2,
@@ -1905,7 +1905,7 @@ static void test_sim_show_timers_reports_detailed_timer_state (void **state)
     rtc->clock_calib_skip_idle = 1;
     rtc->clock_calib_backwards = 1;
     rtc->clock_calib_gap2big = 1;
-    rtc->gtime = 1234.0;
+    rtc->gtime = 1234;
     rtc->clock_ticks = 4;
     rtc->clock_ticks_tot = 5;
     rtc->clock_skew_max = -0.25;
@@ -2025,11 +2025,57 @@ static void test_sim_set_timers_stop_schedules_stop_unit (void **state)
 
     assert_int_equal (SCPE_BARE_STATUS (sim_set_timers (0, "STOP=0")),
                       SCPE_ARG);
+    /* Too large for an int64_t: rejected, not wrapped */
+    assert_int_equal (
+        SCPE_BARE_STATUS (sim_set_timers (0, "STOP=99999999999999999999")),
+        SCPE_ARG);
+    assert_false (sim_is_active (&sim_stop_unit));
     assert_true (snprintf (stop_spec, sizeof (stop_spec), "STOP=%d",
                            stop_time) < (int)sizeof (stop_spec));
     assert_int_equal (sim_set_timers (0, stop_spec), SCPE_OK);
     assert_true (sim_is_active (&sim_stop_unit));
     assert_int_equal (sim_activate_time (&sim_stop_unit), expected_delay + 1);
+
+    /* The service stops the simulator once the stop time has come. */
+    sim_cancel (&sim_stop_unit);
+    sim_eventq_set_time (stop_time, (uint32_t)stop_time);
+    assert_int_equal (sim_stop_unit.action (&sim_stop_unit), SCPE_STOP);
+}
+
+/* A stop time more than INT32_MAX instructions ahead is reached in several
+   waits: the stop unit waits at most INT32_MAX at a time and only stops the
+   simulator once the time has come. */
+static void test_sim_set_timers_stop_far_ahead_waits_in_steps (void **state)
+{
+    const int64_t ahead = 3 * (int64_t)INT32_MAX;
+    char stop_spec[48];
+
+    (void)state;
+
+    sim_timer_init_with_deterministic_host_timing ();
+    simh_test_clock_auto_step_msec = 0;
+    sim_eventq_set_time (1000, 1000);
+    assert_true (snprintf (stop_spec, sizeof (stop_spec), "STOP=%lld",
+                           (long long)(1000 + ahead))
+                 < (int)sizeof (stop_spec));
+    assert_int_equal (sim_set_timers (0, stop_spec), SCPE_OK);
+    assert_int_equal (sim_activate_time (&sim_stop_unit), INT32_MAX);
+
+    /* The first wait ends well before the stop time: wait again. */
+    sim_cancel (&sim_stop_unit);
+    sim_eventq_set_time (1000 + (int64_t)INT32_MAX, 0);
+    assert_int_equal (sim_stop_unit.action (&sim_stop_unit), SCPE_OK);
+    assert_true (sim_is_active (&sim_stop_unit));
+    assert_int_equal (sim_activate_time (&sim_stop_unit), INT32_MAX);
+
+    /* One instruction short of the stop time: the last wait is exact. */
+    sim_cancel (&sim_stop_unit);
+    sim_eventq_set_time (1000 + ahead - 1, 0);
+    assert_int_equal (sim_stop_unit.action (&sim_stop_unit), SCPE_OK);
+    assert_int_equal (sim_activate_time (&sim_stop_unit), 2);
+
+    sim_cancel (&sim_stop_unit);
+    sim_eventq_set_time (1000 + ahead, 0);
     assert_int_equal (sim_stop_unit.action (&sim_stop_unit), SCPE_STOP);
 }
 
@@ -2387,6 +2433,9 @@ int main(void)
             setup_sim_timer_fixture, teardown_sim_timer_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_set_timers_stop_schedules_stop_unit,
+            setup_sim_timer_fixture, teardown_sim_timer_fixture),
+        cmocka_unit_test_setup_teardown(
+            test_sim_set_timers_stop_far_ahead_waits_in_steps,
             setup_sim_timer_fixture, teardown_sim_timer_fixture),
         cmocka_unit_test_setup_teardown(
             test_sim_register_clock_unit_migrates_coscheduled_work,

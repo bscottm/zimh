@@ -278,13 +278,34 @@ apart keep their order), `test_minheap.c` (keys one apart past 2^53 pop in
 order), `test_wallclock.c` (due times in nanoseconds), and the save/restore
 round trip in `test_sim_disk.c` (a time past 2^53 survives exactly).
 
-### Still double
+### The timer's own instruction times
 
-`src/runtime/sim_timer.c` keeps several instruction times as doubles:
+`src/runtime/sim_timer.c` kept four instruction times as doubles:
 `rtc->gtime`, `sim_idle_end_time`, `sim_throt_inst_start` and
-`sim_timer_stop_time`. They are differenced and divided by rates, where a
-double is the natural type and rounding past 2^53 costs a fraction of an
-instruction. They can move to `sim_gtime64()` as that code is touched.
+`sim_timer_stop_time`, and `vax_icr.c` kept `tmr_sched_gtime`. They are now
+`int64_t` and read `sim_gtime64()`. Differences are taken as integers and
+only then converted where a rate is computed.
+
+Two things came out of it:
+
+- `sim_idle_cyc_sleep` divided by `delta_rtime / sim_idle_rate_ms`, which is
+  0 when less than one host sleep interval passed between calibrations. As a
+  double that gave infinity, converted to `uint32_t` (undefined); as an
+  integer it would trap, so the division is now skipped then.
+- `SET CLOCK STOP=n` queued the stop unit for `(int32_t)(stop - now)`, which
+  is undefined once the stop time is more than 2^31 instructions away. The
+  stop unit now waits at most `INT32_MAX` instructions at a time and queues
+  itself again until the time comes. The value was also read with
+  `get_uint`, whose `t_value` is 32 bits in most simulators and whose digit
+  loop (`strtotv`) wraps on overflow, so a large stop time silently became a
+  different one. It is now parsed as an `int64_t` and an overflow is an
+  error. `strtotv` still wraps for every other caller; see "Risks and open
+  items".
+
+The many other consumers of `sim_gtime()` (the terminal multiplexer and
+console pacing times, expect, breakpoints and the debug prefix in `src/`, and
+the simulators) still store doubles. Some of those are saved as registers, so
+changing them changes save files; they belong with the `sim_gtime()` rename.
 
 ### Related fixes
 
@@ -319,6 +340,11 @@ about 2 GIPS. They are now formed in 64 bits and saturated by `calb_delay`.
   kept for display and for tests; it is no longer the distance to the
   previous event. Nothing in the tree reads it as such.
 - **Queued marker.** A UNIT on the instruction queue has `UNIT::event_queued` set. A heap slot was rejected for this: a slot changes whenever the heap reorders, so it would have to be maintained on every swap. A bit of `dynflags` was tried and rejected too: devices keep their own state there, and `sel32_mt.c` writes `MT_DENS_6250 << UNIT_S_DF_TAPE` (the *size* of the density field, 3, used as a shift where `UNIT_V_DF_TAPE`, 10, was meant), which sets bit 5 of `dynflags` and made every SEL32 tape unit look queued. `UNIT::next` is no longer used by the event system.
+- **`strtotv` wraps.** `strtotv` (`scp.c`) accumulates digits in a `t_value`
+  without an overflow check, so `get_uint` and every command that takes a
+  number accept a value too large for the word and use what is left after
+  it wraps. It should report the overflow (and `get_uint` reject it). Not a
+  timer problem, but found here.
 - **Determinism.** The heap must never make instruction-timed events depend
   on host time. Host-time events stay in the wallclock heap, and only the
   poll UNIT crosses over (see `sim_wallclock_min_usec`).
