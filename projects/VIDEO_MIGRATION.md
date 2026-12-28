@@ -1,0 +1,344 @@
+# Video Migration from open-simh `scp-video-improvements`
+
+Port the SDL video re-engineering from open-simh commit 1bd72e77
+(branch `scp-video-improvements`) into ZIMH, fixing its defects along
+the way, then replace the display phosphor-decay engine with a
+tile-based renderer.
+
+This is a staged port, not a cherry-pick. The ZIMH tree has diverged
+(the `src/` layout, unit tests, `DIS_LINC`, the P19 phosphor), and
+1bd72e77 contains thread races that must not be imported.
+
+## Goals
+
+- SDL owns the process main thread on every host platform; the
+  simulator runs in its own thread with an 8 MB stack. SDL requires
+  this on macOS and recommends it everywhere, so use one code path.
+- Windows larger than the usable screen area are scaled down,
+  preserving aspect ratio, with filtered scaling. (Motivating case:
+  the IMLAC display on a laptop screen.)
+- The GPU renderer is the default.
+- Persistent per-window pixel buffer with dirty tracking replaces
+  malloc+memcpy per `EVENT_DRAW`.
+- Asynchronous beep that does not stall the simulator.
+- Display decay work moves off the simulator thread (stage 7).
+
+## Out of Scope
+
+These later commits on the open-simh branch are experimental and are
+not ported:
+
+- `display/quadtree.[ch]` and the quadtree display (e9d9b370 and
+  following). Stage 7 replaces it.
+- Frame-timing experiments: EWMA, render-time feedback, the
+  Kalman-filter `FrameRateController` (04929d3a .. ab6c6a97).
+- The branch tip, which does not compile as a whole.
+
+Also skipped from 1bd72e77: the scp.c warning cleanups (ZIMH's scp.c
+has diverged), the empty `HLP_VIDEOPARAMS` help stub, and the
+`sim_defs.h` Windows version changes (ZIMH already covers them in
+`cmake/os-features.cmake` and `src/include/sim_platform.h`).
+
+## Target Layout: `src/simvideo/`
+
+The 1bd72e77 `sim_video.c` is over 4000 lines. Split it while
+porting so each piece can be tested on its own:
+
+| File               | Contents                                       |
+|--------------------|------------------------------------------------|
+| `sim_video.c`      | public `vid_*` API called by simulator threads |
+| `video_main.c`     | `main()`, event loop, simulator thread, startup |
+| `video_events.c`   | user-event registration, dispatch table,       |
+|                    | handlers                                       |
+| `video_window.c`   | window open/close handshake, rescale,          |
+|                    | fullscreen, cursor                             |
+| `video_fit.c`      | pure fit-to-screen arithmetic (no SDL)         |
+| `video_beep.c`     | pure beep state machine + thin audio adapter   |
+| `video_sdl.c`      | SDL seam, grown from `sim_video_sdl_hooks`     |
+| `video_internal.h` | internal declarations for these files + tests  |
+
+The public header `sim_video.h` keeps its name and include path so
+simulator sources do not change. `src/runtime/sim_video.c` is deleted
+when `src/simvideo/` replaces it.
+
+### One `simvideo` Library
+
+`src/simvideo/` should build as a single library linked into every
+video simulator, instead of being compiled into each
+`simhcore`/`simhi64`/`simhz64` `_video` variant. That cuts the number
+of core library variants. It requires the video code to be
+independent of `USE_INT64`/`USE_ADDR64`:
+
+- Treat `DEVICE *` as an opaque handle. Today `sim_video.c` reads
+  device fields (for example the name in `vid_dname()`), and the
+  `DEVICE` layout varies with `t_addr`/`t_value` width.
+- Route debug output and messages (`sim_debug`, `sim_printf`,
+  `sim_messagef`) through a small interface installed by the caller,
+  which is also the unit-test seam.
+- The `scp_main` call in the main loop becomes a function pointer
+  passed to `vid_main()`.
+- `display.c` stays in the core libraries for now; it uses the
+  display device and SCP time.
+
+### Process Entry Point
+
+`SDL_MAIN_HANDLED` is defined for every video build, so `SDL_main.h`
+never renames `main()`. `src/core/main.c` is the only entry point and
+calls `vid_main()` when `SIM_VIDEO_MAIN_LOOP` is defined. SDL2's
+`SDL_main`/`SDL2main` mechanism is not used: it only wraps platform
+startup (it does not run an event loop or create the simulator
+thread), it applies only on some platforms, and it silently renames
+`main()` in any file that includes `SDL.h` -- which is how
+`unit-sim-video-sdl` passed without running a test.
+
+Future option: SDL3's `SDL_MAIN_USE_CALLBACKS` does let SDL own
+`main()` and the loop (`SDL_AppInit`, `SDL_AppEvent`,
+`SDL_AppIterate`, `SDL_AppQuit`). The registered-event dispatch table
+maps onto `SDL_AppEvent` and the frame/tile work onto
+`SDL_AppIterate`. Revisit if ZIMH moves to SDL3.
+
+## Defects in 1bd72e77 to Fix While Porting
+
+Line numbers refer to the 1bd72e77 version of each file.
+
+### sim_video.c
+
+- [ ] Lines 924/929: `!retval == SDL_FALSE` precedence error. The
+      `sdl_initialized_cond` condvar and mutex are never created, so
+      `do_deferred_initialization` spins on `SDL_CondWait(NULL)`.
+- [ ] Condvar waits have no predicate loop; spurious wakeups are not
+      handled.
+- [ ] `pixelplane` is written by the simulator thread and memcpy'd by
+      the SDL thread with no lock; `draw_mutex` is never taken there
+      despite the header comment.
+- [ ] Texture upload memcpy ignores the locked texture pitch
+      (`blit_pitch`).
+- [ ] Entire frame copied every vsync even when nothing changed.
+- [ ] Frame loop busy-spins when less than 1 ms remains.
+- [ ] `vid_draw_window` rejects partially off-screen rectangles
+      instead of clipping (breaks `kx10_dpy.c:588`, which draws at
+      `x-3, 511-y-3`).
+- [ ] `simh_close_event` frees `pixelplane` while `vid_draw*` may
+      still be writing to it.
+- [ ] Audio-device failure is fatal (`--retval` leads to `exit(1)`);
+      `actualSpec` is uninitialized on the old-SDL path.
+- [ ] Audio callback `BEEP_IDLE` case loops forever with
+      `filled == 0`; `sim_debug(... vid_first() ...)` in the callback
+      trips `ASSURE` with no open display.
+- [ ] `vid_set_beep_duration` frees `beep_data` while the audio
+      callback may be using it.
+- [ ] Deferred init calls `vid_beep_setup(BEEP_LONG)`, overriding a
+      device's earlier `vid_set_beep_duration` (the PDP-11 VT's
+      `BEEP_SHORT` in `vt_reset` is lost). Make duration per device.
+- [ ] Error paths call `SDL_Quit()` from the simulator thread (1909,
+      1918, 2774).
+- [ ] `vid_create_window` failure closes `vid_first` instead of the
+      window being opened.
+- [ ] Screenshot condvar/mutex are leaked.
+- [ ] `preserve_aspect()` passes `(h, aspect_w)` to
+      `SDL_SetWindowSize(window, w, h)`: arguments swapped. It also
+      compares renderer output size (pixels) with window size (points),
+      which differ on HiDPI displays.
+- [ ] `rescale_window()` ignores `usable.x`/`usable.y` (taskbar or
+      menu bar at top/left, secondary monitors), subtracts only the
+      left border from the width, and never checks the right/bottom
+      edges after moving the window. Message says "2.0.22" but the
+      check is for 2.0.12.
+- [ ] `SDL_QUIT` handler reads `event.user.windowID`; quit events have
+      no window ID (reads another union member).
+- [ ] Event loop drains events only when a frame is due, adding up to
+      a frame of input latency.
+- [ ] After a stall (window drag, debugger), `next_frame_time` is only
+      advanced by one increment per frame, so the loop renders a burst
+      of catch-up frames. Resynchronize to "now" instead.
+- [ ] Startup opens every game controller/joystick and discards the
+      handles. ZIMH's callback-managed, unit-tested gamepad code is
+      ahead of the branch here; keep ZIMH's.
+- [ ] `display.c` `poll_for_events()` handles one mouse event and one
+      key event per call, so bursts lag; it sleeps with
+      `sim_os_ms_sleep` instead of the `sim_time.h` wrappers.
+
+### Code Quality Notes for the Port (1bd72e77)
+
+- Dispatch and state tables are parallel arrays indexed by enums with
+  no size checks. Use designated initializers
+  (`[SIMH_EVENT_CLOSE] = {...}`) and `_Static_assert` on the counts.
+- Many declarations use empty parameter lists (`static void f();`),
+  which in C17 are unprototyped: no argument checking. Use `(void)`.
+- File-scope tables (`simh_event_dispatch`, `deferred_startup`) are
+  not `static`.
+- Error handling by arithmetic (`retval = -1 * (a == NULL || ...)`,
+  `--retval`) and an `SDL_bool retval` that means "failed" (the source
+  of the `!retval == SDL_FALSE` bug). Use a single `bool ok` or early
+  returns with one cleanup path.
+- Library code calls `exit(1)` and `abort()`; report and fail the
+  operation instead, or use `xrealloc` where fatal is intended.
+- Mixed reporting: `fprintf(stderr)`, `fprintf(sim_deb)`,
+  `sim_debug`, `sim_printf`, and an unconditional "Display refresh
+  rate" message on every startup.
+- Mixed naming: `initWindowEventNames`/`getEventName` (camelCase),
+  `SimScreenShot_t`, `SIMHEvents`, snake_case elsewhere.
+- Compatibility branches for SDL < 2.0.6/2.0.9/2.0.12; ZIMH targets a
+  recent SDL2, so drop them.
+- Legacy types (`int32`, `uint8`) instead of `<stdint.h>` names.
+- `main()` and `sim_video_system_init()` are long functions mixing
+  unrelated setup (SDL, display mode, audio, controllers), which makes
+  them untestable. The `src/simvideo/` split addresses this.
+- The color palette double indirection (`beam_colors` index ->
+  `disp_colors[].pixel_color`) dates from 8-bit palettes. With 32-bit
+  pixels, store the pixel value in the table directly and drop the
+  linear-search dedup.
+
+### display.c
+
+- [ ] `vid_open` failure is ignored; the following `vid_map_rgb` trips
+      the `vid_first` `ASSURE`.
+- [ ] `disp_colors` and `points` are not freed on close or failure.
+- [ ] `beam_colors[..][..][0]` relies on zero-init meaning black.
+- [ ] `refresh_elapsed` counts calls, not `DELAY_UNIT`s (inherited
+      from the original code).
+
+### display.c in ZIMH Today (found by stage 0 characterization)
+
+Pinned down by `tests/unit/src/components/display/test_display.c`:
+
+- [x] `display_close()` leaves the static `queue_interval` stale when
+      points are still lit. After re-init, every point decays early
+      (by the stale amount, on every step) until the screen goes dark.
+      Fixed in stage 0: `display_init()` resets it.
+- [ ] Off-by-one between plotting and aging: `intensify()` and
+      `display_repaint()` draw `colors[..][ttl - 1]`, `display_age()`
+      draws `colors[..][--ttl]`. The first aging step redraws the plot
+      color, and a repaint shows points one step dimmer than their last
+      aging draw.
+- [ ] A failed `display_init()` (unknown type or `ws_init` failure)
+      disables the display for the life of the process (`init_failed`
+      is never cleared).
+- [ ] The "brighten if recently drawn" experiment makes repeated plots
+      of one point at a fixed level alternate between that level and
+      the next one up.
+- [ ] `display_point()` does not range-check `level`; an out-of-range
+      level indexes past the color table.
+- [ ] `refresh_elapsed` counts `display_age()` calls, not
+      `DELAY_UNIT`s, so the sync rate depends on how often a simulator
+      calls `display_age()`.
+
+### scp.c (SHOW VERSION)
+
+- [ ] pthread stack-size report reads a fresh default attribute
+      object, not the running thread. Use `pthread_getattr_np` (Linux)
+      or `pthread_get_stacksize_np` (macOS).
+- [ ] Windows stack-size report prints `ULONG_PTR` with `%lu`.
+
+## Stages
+
+Each stage is one or more commits. Per `projects/TESTING.md`, each
+stage starts with tests: characterization tests for code being
+changed, test-first for new code. Pure logic is separated from SDL so
+it is testable without a window or audio device.
+
+### Stage 0: Safety Net
+
+- [x] Re-enable `unit-sim-video-sdl`. It had silently run SCP instead
+      of its tests (SDL renamed its `main()`); fixed by defining
+      `SDL_MAIN_HANDLED` and making `src/core/main.c` call
+      `vid_main()`. Two screenshot tests that open a real window are
+      skipped until stage 2. `add_unit_test` fails a `FEATURE_VIDEO`
+      test whose output shows the SCP banner.
+- [x] Characterization tests for `display.c`
+      (`tests/unit/src/components/display/test_display.c`) using a
+      fake `ws_*` backend that records every call. These are the
+      oracle for stages 3, 5 and 7.
+
+### Stage 1: Rescaling
+
+- [ ] `src/simvideo/video_fit.c`: native size + window border sizes +
+      usable display bounds -> window size and scale. Tests: aspect
+      ratio, 1152x1024 VR48, odd laptop sizes, multiple displays,
+      windows that already fit.
+- [ ] Wire into the current `src/runtime/sim_video.c` window creation,
+      including aspect preservation on `SDL_WINDOWEVENT_RESIZED`, and
+      filtered scaling (`ScaleModeBest`, SDL >= 2.0.12).
+- [ ] GPU renderer default (drop the `"software"` render-driver hint).
+- [ ] Mouse and light-pen mapping test at a non-1:1 scale.
+
+### Stage 2: SDL Event Loop on the Main Thread
+
+- [ ] `video_main.c`: unconditional `main()` event loop when built
+      with video; simulator thread with 8 MB stack (fallback to the
+      default stack); deferred SDL startup state machine. Reconcile
+      with `src/core/main.c`.
+- [ ] `video_events.c`: registered user-event IDs, dispatch table,
+      per-event handlers.
+- [ ] `video_window.c`: open handshake via condvar (replaces the
+      20 x 100 ms sleep loop).
+- [ ] `vid_is_active()` replaces the `vid_active` global (VAX
+      `vax_va.c`, `vax_vc.c`, `vax4xx_va.c`, `vax4xx_vc.c`,
+      `vax4xx_ve.c`, and tests).
+- [ ] Remove `vid_thread` and the `SDL_MAIN_AVAILABLE` blocks in
+      `cmake/add_simulator.cmake`. BESM6 keeps its SDL workaround.
+- [ ] Tests: startup state machine, open handshake, event dispatch,
+      all against a fake SDL.
+
+### Stage 3: Pixel Buffer and Frame Loop
+
+- [ ] Persistent per-window pixel buffer with a lock or double buffer
+      and dirty rectangles; honor texture pitch; clip partial
+      rectangles; safe teardown on close.
+- [ ] Frame loop sleeps to the next frame and presents only when
+      something changed.
+- [ ] Per-display render callback on the SDL thread plus a step-clock
+      event. Initially `display.c` runs its existing aging pass through
+      it; stage 7 replaces that without touching `src/simvideo/`.
+
+### Stage 4: Asynchronous Beep
+
+- [ ] `video_beep.c` state machine (idle, start, tone, gap, done) as
+      pure logic, tested sample by sample; per-device duration
+      (`BEEP_SHORT`/`BEEP_MEDIUM`/`BEEP_LONG`); thin SDL audio adapter.
+- [ ] `vid_set_beep_duration(BEEP_SHORT)` in
+      `simulators/PDP11/pdp11_vt.c` `vt_reset`.
+
+### Stage 5: Display Library Cleanup
+
+- [ ] Delete `x11.c`, `win32.c`, `carbon.c` (completes
+      `projects/DISPLAY_BACKENDS.md`).
+- [ ] Keep a small renamed backend interface in place of `ws.h` (the
+      test seam for `display.c`); retarget the SDL backend to the new
+      API. 1bd72e77 folded `sim_ws.c` into `display.c` and lost this
+      seam; do not repeat that.
+- [ ] Port the deduplicating color palette (`beam_colors` indices into
+      `disp_colors`).
+- [ ] vt11/ng: `DEBUGF` -> `sim_debug`, `void *` -> `DEVICE *`, enum
+      renames (`CHAR` -> `VT11CHAR`, `POINT` -> `ABSPOINT`).
+- [ ] Keep ZIMH-only `DIS_LINC` and `color_p19`.
+
+### Stage 6: Leftovers
+
+- [ ] SHOW VERSION: simulator thread stack size (fixed as above).
+- [ ] `tt2500_tv.c` "VVID" debug flag.
+
+### Stage 7: Tile-Based Phosphor Decay
+
+Separate design note to be written during stage 3. Summary of the
+agreed direction:
+
+- Per pixel, one packed `uint32_t`: 24-bit time lit (in `DELAY_UNIT`s,
+  wraparound-safe), 7-bit level, 1-bit color. Stamps are rounded to
+  the step clock so all pixels change decay step together.
+- The simulator thread only stores the stamp (relaxed atomic) and sets
+  the 32x32 tile's dirty bit (release).
+- On each step-clock expiry, an event on the SDL thread recomputes
+  active tiles from the existing precomputed color table and uploads
+  only those tiles. Dirty tiles are recomposed on the next frame.
+- Active tiles are a dense array with swap-remove; no heap is needed
+  because every active tile ages on the shared step clock.
+- Decay is driven by simulated time (`sim_now`), so a stopped
+  simulator freezes the display.
+
+## Related Issues Found
+
+- [ ] `src/include/sim_platform.h:16` defines `WINDOWS_LEAN_AND_MEAN`;
+      Windows expects `WIN32_LEAN_AND_MEAN`, so it has no effect.
+      Fixing it may expose code relying on the extra Windows headers,
+      so it needs its own build check.
