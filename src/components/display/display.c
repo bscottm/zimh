@@ -994,8 +994,10 @@ display_init(enum display_type type, int sf, void *dptr)
         goto failed;
         }
 
-    /* Initialize display list */
+    /* Initialize display list; a close with points still lit must not
+       leave a stale queue span behind for the next session. */
     head->next = head->prev = head;
+    queue_interval = 0;
 
     display_type = type;
     scale = sf;

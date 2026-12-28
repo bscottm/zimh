@@ -1,3 +1,12 @@
+add_unit_test(unit-display
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_display.c
+    INCLUDES
+        ${PROJECT_SOURCE_DIR}/src/components/display
+        ${PROJECT_SOURCE_DIR}/tests/unit/support
+)
+
 add_unit_test(unit-vt11-stack
     LABEL unit
     SOURCES
