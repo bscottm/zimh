@@ -119,20 +119,18 @@ function(build_simcore _targ)
             target_compile_definitions(${lib} PUBLIC USE_ADDR64)
         endif (SIMH_ADDR64)
 
-        if (SIMH_VIDEO)
-            if (WITH_VIDEO)
-                # It's the video library
-                target_sources(${lib} PRIVATE ${SIM_VIDEO_SOURCES})
-                target_link_libraries(${lib} PUBLIC simh_video)
-            endif ()
-            if (CMAKE_HOST_APPLE AND NOT SIMH_BESM6_SDL_HACK)
-                ## (a) The BESM6 SDL hack is temporary. If SDL_MAIN_AVAILABLE needs
-                ##     to be defined, it belongs in the simh_video interface library.
-                ## (b) BESM6 doesn't use SIMH's video capabilities correctly and
-                ##     the Makefile filters out SDL_MAIN_AVAILABLE on macOS.
-                ## (c) This shouldn't be just an Apple platform quirk; SDL_main should
-                ##     be used by all platforms. <sigh!>
-                target_compile_definitions("${lib}" PUBLIC SDL_MAIN_AVAILABLE)
+        if (SIMH_VIDEO AND WITH_VIDEO)
+            # It's the video library
+            target_sources(${lib} PRIVATE ${SIM_VIDEO_SOURCES})
+            target_link_libraries(${lib} PUBLIC simh_video)
+            if (WIN32 OR (CMAKE_HOST_APPLE AND NOT SIMH_BESM6_SDL_HACK))
+                ## SIM_VIDEO_MAIN_LOOP: the SDL event loop owns the process main
+                ## thread and SCP runs in its own thread (see vid_main()).
+                ## Windows got this implicitly from SDL_main.h before
+                ## SDL_MAIN_HANDLED was defined; macOS requires it. The BESM6
+                ## SDL hack is temporary: BESM6 drives SDL directly. Making this
+                ## unconditional is stage 2 of projects/VIDEO_MIGRATION.md.
+                target_compile_definitions("${lib}" PUBLIC SIM_VIDEO_MAIN_LOOP)
             endif ()
         endif ()
 
@@ -354,11 +352,6 @@ function (simh_executable_template _targ)
     if (WITH_VIDEO)
         if (SIMH_FEATURE_DISPLAY)
             target_compile_definitions(${_targ} PUBLIC USE_DISPLAY)
-        endif ()
-        if (CMAKE_HOST_APPLE
-            AND (SIMH_FEATURE_VIDEO OR SIMH_FEATURE_DISPLAY)
-            AND NOT SIMH_BESM6_SDL_HACK)
-            target_compile_definitions(${_targ} PUBLIC SDL_MAIN_AVAILABLE)
         endif ()
     endif ()
 
@@ -608,6 +601,14 @@ function(add_unit_test _targ)
         list(APPEND TEST_LABEL "${SIMH_LABEL}")
     endif ()
     set_tests_properties(${UNIT_TEST} PROPERTIES LABELS "${TEST_LABEL}")
+
+    # A video unit test must run its own main(). If SDL renames it to
+    # SDL_main, the video library's entry point runs SCP instead, which reads
+    # EOF and exits 0 -- a silent pass with no tests run. Fail on SCP's banner.
+    if (SIMH_FEATURE_VIDEO)
+        set_tests_properties(${UNIT_TEST} PROPERTIES
+            FAIL_REGULAR_EXPRESSION "simulator ZIMH [0-9]")
+    endif ()
 
     # Add to the global tracking property
     set_property(GLOBAL APPEND PROPERTY SIMH_UNIT_TEST_TARGETS ${UNIT_TARGET})

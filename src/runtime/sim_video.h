@@ -190,6 +190,17 @@ t_stat vid_register_gamepad_button_callback (VID_GAMEPAD_CALLBACK);
 t_stat vid_unregister_gamepad_motion_callback (VID_GAMEPAD_CALLBACK);
 t_stat vid_unregister_gamepad_button_callback (VID_GAMEPAD_CALLBACK);
 
+#if defined(SIM_VIDEO_MAIN_LOOP)
+/*
+ * Process entry point for video builds that run the SDL event loop on the
+ * process main thread.  Starts scp_main(argc, argv) in a separate thread,
+ * services SDL events on the calling thread until SCP exits, then shuts SDL
+ * down.  Must be called from the process main thread, once, by main().
+ * Returns SCP's exit status.
+ */
+int vid_main (int argc, char *argv[]);
+#endif
+
 t_stat vid_close (void);
 t_stat vid_poll_kb (SIM_KEY_EVENT *ev);
 t_stat vid_poll_mouse (SIM_MOUSE_EVENT *ev);

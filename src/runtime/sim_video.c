@@ -420,17 +420,14 @@ static int SDL_SavePNG_RW(SDL_Surface *surface, SDL_RWops *dst, int freedst)
 #endif /* defined(HAVE_LIBPNG) */
 
 /*
-    Some platforms (OS X), require that ALL input event processing be
+    Some platforms (macOS), require that ALL input event processing be
     performed by the main thread of the process.
 
-    To satisfy this requirement, we leverage the SDL_MAIN functionality
-    which does:
-
-             #defines main SDL_main
-
-     and we define the main() entry point here.  Locally, we run the
-     application's SDL_main in a separate thread, and while that thread
-     is running, the main thread performs event handling and dispatch.
+    To satisfy this requirement, when SIM_VIDEO_MAIN_LOOP is defined
+    main() in src/core/main.c calls vid_main(), which runs scp_main() in a
+    separate thread while the main thread performs SDL event handling and
+    dispatch.  SDL_MAIN_HANDLED is defined for all video builds so that
+    SDL_main.h never renames main().
 
  */
 
@@ -632,11 +629,7 @@ sim_messagef (SCPE_OK,
 return NULL;
 }
 
-#if defined (SDL_MAIN_AVAILABLE)
-#if defined (main)
-#undef main
-#endif
-
+#if defined (SIM_VIDEO_MAIN_LOOP)
 static int main_argc;
 static char **main_argv;
 static SDL_Thread *vid_main_thread_handle;
@@ -678,7 +671,11 @@ queue_simh_exit_event("main_thread");
 return stat;
 }
 
-int main (int argc, char *argv[])
+/* Run SCP in its own thread while this (the process main) thread runs the
+   SDL event loop.  Called from main() in src/core/main.c.  SDL_MAIN_HANDLED
+   is defined for every video build, so SDL never renames main() and must be
+   told explicitly that the program has entered its main entry point. */
+int vid_main (int argc, char *argv[])
 {
 SDL_Event event;
 int status;
@@ -686,6 +683,7 @@ int status;
 main_argc = argc;
 main_argv = argv;
 
+SDL_SetMainReady ();
 SDL_SetHint (SDL_HINT_RENDER_DRIVER, "software");
 #if defined (SDL_HINT_VIDEO_ALLOW_SCREENSAVER)
 /* If this hint is defined, the default is to disable the screen saver.
@@ -1869,7 +1867,7 @@ void vid_set_window_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 vptr->vid_rect.h = h;
 vptr->vid_rect.w = w;
 
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;
@@ -1889,7 +1887,7 @@ void vid_render_set_logical_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 vptr->vid_rect.h = h;
 vptr->vid_rect.w = w;
 
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;
@@ -1917,7 +1915,7 @@ return vid_is_fullscreen_window (&vid_first);
 
 t_stat vid_set_fullscreen_window (VID_DISPLAY *vptr, bool flag)
 {
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;
@@ -2583,11 +2581,11 @@ int i;
 VID_DISPLAY *vptr;
 
 fprintf (st, "Video support using SDL: %s\n", vid_version());
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 fprintf (st, "  SDL Events being processed on the main process thread\n");
 #endif
 if (!vid_active) {
-#if !defined (SDL_MAIN_AVAILABLE)
+#if !defined (SIM_VIDEO_MAIN_LOOP)
     int stat = SDL_Init(SDL_INIT_VIDEO);
 
     if (stat)
@@ -2802,7 +2800,7 @@ if (vid_active) {
             fprintf (st, "      %s = %s\n", hints[i], SDL_GetHint (hints[i]));
         }
     }
-#if !defined (SDL_MAIN_AVAILABLE)
+#if !defined (SIM_VIDEO_MAIN_LOOP)
 if (!vid_active)
     SDL_Quit();
 #endif
@@ -2828,7 +2826,7 @@ _show_uptr = uptr;
 _show_val = val;
 _show_desc = desc;
 
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;
@@ -3004,7 +3002,7 @@ t_stat vid_screenshot (const char *filename)
 _screenshot_stat = -1;
 _screenshot_filename = filename;
 
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;
@@ -3093,7 +3091,7 @@ SDL_PauseAudio (0);                 /* Play sound */
 
 void vid_beep (void)
 {
-#if defined (SDL_MAIN_AVAILABLE)
+#if defined (SIM_VIDEO_MAIN_LOOP)
 SDL_Event user_event;
 
 user_event.type = SDL_USEREVENT;

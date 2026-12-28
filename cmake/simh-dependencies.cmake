@@ -268,7 +268,11 @@ if(WITH_VIDEO)
         find_package(Freetype REQUIRED)
         find_package(SDL2_ttf REQUIRED)
 
-        target_compile_definitions(simh_video INTERFACE USE_SIM_VIDEO HAVE_LIBSDL)
+        ## SDL_MAIN_HANDLED: never let SDL_main.h rename main() to SDL_main.
+        ## src/core/main.c is the only process entry point; it calls vid_main()
+        ## when SIM_VIDEO_MAIN_LOOP is defined (see add_simulator.cmake).
+        target_compile_definitions(simh_video INTERFACE
+            USE_SIM_VIDEO HAVE_LIBSDL SDL_MAIN_HANDLED)
         ## NOTE: aio_support also needs to know about SDL2 because the processor affinity code
         ## will create a CPU affinity set for SDL.
         target_compile_definitions(aio_support PRIVATE HAVE_LIBSDL)
