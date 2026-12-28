@@ -1048,7 +1048,6 @@ if (ddb == NULL)
 if (ddb == NULL)
     return SCPE_MEM;
 
-tir_sched (&sysd_unit);
 sim_vm_cmd = vax43a_cmd;
 
 return SCPE_OK;
