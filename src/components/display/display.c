@@ -801,23 +801,34 @@ display_repaint(void) {
         atomic_store_explicit(&tile_dirty[tile], 1, memory_order_release);
 }
 
-/* (0,0) is lower left */
-static int
-intensify(int x,            /* 0..xpixels */
-      int y,                /* 0..ypixels */
-      int level,            /* 0..MAXLEVEL */
-      int color)            /* for VR20! 0 or 1 */
+/* True if pixel (x, y) is on the display. */
+static bool
+in_frame(int x, int y)
 {
-    uint32_t now, old, stamp;
-    _Atomic uint32_t *sp;
+    return x >= 0 && x < xpixels && y >= 0 && y < ypixels;
+}
 
-    if (x < 0 || x >= xpixels || y < 0 || y >= ypixels)
-        return 0;           /* limit to display */
+/* Scale a display coordinate to pixels for the display's scale. */
+static int
+to_pixel(int v)
+{
+    if (scale == 2)
+        return v >> 1;      /* the common case */
+    return scale > 1 ? v / scale : v;
+}
 
-    y = ypixels - 1 - y;    /* stamps are in screen order */
-    sp = stamps + (size_t)y * (size_t)xpixels + x;
-    now = atomic_load_explicit(&now_step, memory_order_relaxed);
-    old = atomic_load_explicit(sp, memory_order_relaxed);
+/*
+ * Stamp pixel (x, sy) for a plot at step now: the per-pixel work shared
+ * by intensify() and display_line(). sy is in screen order (top row
+ * first), and the caller has checked that the pixel is on the display.
+ * The caller also records the plot in any_lit and last_lit_step.
+ */
+static inline void
+stamp_pixel(int x, int sy, uint32_t now, int level, int color)
+{
+    _Atomic uint32_t *sp = stamps + (size_t)sy * (size_t)xpixels + x;
+    uint32_t old = atomic_load_explicit(sp, memory_order_relaxed);
+    uint32_t stamp;
 
     /*
      * A point plotted again "recently" (within 7 steps, the old TTL >=
@@ -847,12 +858,29 @@ intensify(int x,            /* 0..xpixels */
      * a recently drawn bright spot!!
      */
     stamp = STAMP(now, level, color);   /* save color even if monochrome */
-    any_lit = true;
-    last_lit_step = now;
     if (stamp != old) {
         atomic_store_explicit(sp, stamp, memory_order_relaxed);
-        mark_dirty(x, y);
-        }
+        mark_dirty(x, sy);
+    }
+}
+
+/* Plot pixel (x, y), (0,0) at the lower left; off-display pixels are
+   ignored. */
+static int
+intensify(int x,            /* 0..xpixels */
+      int y,                /* 0..ypixels */
+      int level,            /* 0..MAXLEVEL */
+      int color)            /* for VR20! 0 or 1 */
+{
+    uint32_t now;
+
+    if (!in_frame(x, y))
+        return 0;           /* limit to display */
+
+    now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    stamp_pixel(x, ypixels - 1 - y, now, level, color);
+    any_lit = true;
+    last_lit_step = now;
     return 0;               /* no bleeding for now */
 }
 
@@ -868,17 +896,8 @@ display_point(int x,        /* 0..xpixels (unscaled) */
         return 0;
 
     /* scale x and y to the displayed number of pixels */
-    /* handle common cases quickly */
-    if (scale > 1) {
-        if (scale == 2) {
-            x >>= 1;
-            y >>= 1;
-            }
-        else {
-            x /= scale;
-            y /= scale;
-            }
-        }
+    x = to_pixel(x);
+    y = to_pixel(y);
 
 #if DISPLAY_INT_MIN > 0
     level -= DISPLAY_INT_MIN;       /* make zero based */
@@ -897,54 +916,23 @@ display_point(int x,        /* 0..xpixels (unscaled) */
 #define ABS(_X) ((_X) >= 0 ? (_X) : -(_X))
 #define SIGN(_X) ((_X) >= 0 ? 1 : -1)
 
-static void
-xline (int x, int y, int x2, int dx, int dy, int level)
-{
-    int ix = SIGN(dx);
-    int iy = SIGN(dy);
-    int ay;
-
-    dx = ABS(dx);
-    dy = ABS(dy);
-
-    ay = dy/2;
-    for (;;) {
-        display_point (x, y, level, 0);
-        if (x == x2)
-            break;
-        if (ay > 0) {
-            y += iy;
-            ay -= dx;
-        }
-        ay += dy;
-        x += ix;
-    }
-}
-
-static void
-yline (int x, int y, int y2, int dx, int dy, int level)
-{
-    int ix = SIGN(dx);
-    int iy = SIGN(dy);
-    int ax;
-
-    dx = ABS(dx);
-    dy = ABS(dy);
-
-    ax = dx/2;
-    for (;;) {
-        display_point (x, y, level, 0);
-        if (y == y2)
-            break;
-        if (ax > 0) {
-            x += ix;
-            ax -= dy;
-        }
-        ax += dx;
-        y += iy;
-    }
-}
-
+/*
+ * Draw a line from (x1, y1) to (x2, y2), both ends included, with
+ * Bresenham's algorithm, in color 0. Lines do not test the light pen.
+ *
+ * This is the fast path for vector displays. The ends are scaled to
+ * pixels once, and the step clock is read once, and then each pixel is
+ * stamped directly with stamp_pixel(). The line used to pass every point
+ * through display_point(), which scaled, range-checked and re-read the
+ * step clock for each one; at reduced resolution it also plotted each
+ * pixel several times. A line whose ends are both on the display lies
+ * on it, so only a line with an end off the display checks its pixels.
+ *
+ * Because the ends are scaled first, a line at reduced resolution is
+ * stepped in pixels rather than in display coordinates, and may differ
+ * by a pixel from the old path. At full resolution the pixels are the
+ * same.
+ */
 void
 display_line(int x1,        /* 0..xpixels (unscaled) */
           int y1,           /* 0..ypixels (unscaled) */
@@ -952,12 +940,64 @@ display_line(int x1,        /* 0..xpixels (unscaled) */
           int y2,           /* 0..ypixels (unscaled) */
           int level)        /* DISPLAY_INT_xxx */
 {
-    int dx = x2 - x1;
-    int dy = y2 - y1;
-    if (ABS (dx) > ABS(dy))
-        xline (x1, y1, x2, dx, dy, level);
-    else
-        yline (x1, y1, y2, dx, dy, level);
+    int dx, dy, ix, iy, err;
+    bool inside, plotted = false;
+    uint32_t now;
+
+    if (!initialized && !display_init(DISPLAY_TYPE, PIX_SCALE, NULL))
+        return;
+
+    x1 = to_pixel(x1);
+    y1 = to_pixel(y1);
+    x2 = to_pixel(x2);
+    y2 = to_pixel(y2);
+#if DISPLAY_INT_MIN > 0
+    level -= DISPLAY_INT_MIN;       /* make zero based */
+#endif
+
+    now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    inside = in_frame(x1, y1) && in_frame(x2, y2);
+    dx = x2 - x1;
+    dy = y2 - y1;
+    ix = SIGN(dx);
+    iy = SIGN(dy);
+    dx = ABS(dx);
+    dy = ABS(dy);
+
+    if (dx > dy) {                  /* shallow: one pixel per column */
+        for (err = dy / 2;; x1 += ix) {
+            if (inside || in_frame(x1, y1)) {
+                stamp_pixel(x1, ypixels - 1 - y1, now, level, 0);
+                plotted = true;
+            }
+            if (x1 == x2)
+                break;
+            if (err > 0) {
+                y1 += iy;
+                err -= dx;
+            }
+            err += dy;
+        }
+    } else {                        /* steep: one pixel per row */
+        for (err = dx / 2;; y1 += iy) {
+            if (inside || in_frame(x1, y1)) {
+                stamp_pixel(x1, ypixels - 1 - y1, now, level, 0);
+                plotted = true;
+            }
+            if (y1 == y2)
+                break;
+            if (err > 0) {
+                x1 += ix;
+                err -= dy;
+            }
+            err += dx;
+        }
+    }
+
+    if (plotted) {
+        any_lit = true;
+        last_lit_step = now;
+    }
 } /* display_line */
 
 /*

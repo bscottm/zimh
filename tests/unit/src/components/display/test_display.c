@@ -1072,6 +1072,84 @@ static void test_zero_length_line_plots_one_point(void **state)
     assert_lit_points(expected, 1);
 }
 
+static void test_line_off_the_display_plots_only_its_visible_part(void **state)
+{
+    (void)state;
+
+    static const int expected[][2] = {{0, 5}, {1, 5}, {2, 5}, {3, 5}};
+
+    /* Wholly off the display: nothing is plotted, and nothing is lit. */
+    display_line(-9, 5, -2, 5, 3);
+    display_line(1030, 0, 1030, 9, 3);
+    assert_int_equal(count_stamped(), 0);
+    assert_true(display_is_blank());
+
+    /* One end off each edge in turn: only the pixels on the display. */
+    display_line(-2, 5, 3, 5, 3);
+    assert_lit_points(expected, 4);
+    assert_false(display_is_blank());
+
+    reopen(DIS_VR17, RES_FULL);
+    display_line(1020, 1023, 1027, 1023, 3);  /* off the right */
+    display_line(0, 1021, 0, 1026, 3);        /* off the top */
+    display_line(9, -3, 9, 1, 3);             /* off the bottom */
+    assert_int_equal(count_stamped(), 4 + 3 + 2);
+    assert_int_not_equal(stamp_at(1023, 1023), 0);
+    assert_int_not_equal(stamp_at(0, 1023), 0);
+    assert_int_not_equal(stamp_at(9, 0), 0);
+}
+
+static void test_half_resolution_line_is_stepped_in_pixels(void **state)
+{
+    (void)state;
+
+    /* The ends are scaled first, so the line is the full-resolution
+       line from (1, 1) to (5, 3), and each pixel is plotted once: not
+       brightened, as plotting each pixel twice used to do. */
+    static const int expected[][2] = {{1, 1}, {2, 2}, {3, 2}, {4, 3}, {5, 3}};
+
+    reopen(DIS_VR17, RES_HALF);
+    display_line(2, 2, 10, 6, 3);
+    assert_lit_points(expected, 5);
+    for (int i = 0; i < 5; i++)
+        assert_int_equal(stamp_at(expected[i][0], expected[i][1]), STAMP(0, 3, 0));
+}
+
+static void test_line_is_drawn_by_the_next_frame(void **state)
+{
+    (void)state;
+
+    /* Across a tile boundary: both tiles are drawn. */
+    display_line(30, 0, 33, 0, 5);
+    assert_int_equal(run_frame(), 2);
+    for (int x = 30; x <= 33; x++)
+        assert_int_equal(pixel_at(x, 0), colors[0][5][shade(0)]);
+    assert_int_equal(pixel_at(34, 0), BLACK);
+    assert_int_equal(run_frame(), 0);
+}
+
+static void test_refreshed_line_brightens_and_settles(void **state)
+{
+    (void)state;
+
+    /* Lines follow the same brighten rule as points: redrawn, a line
+       goes one level up and stays there, so frames have nothing more
+       to draw. */
+    display_line(0, 0, 9, 0, 3);
+    run_frame();
+    display_line(0, 0, 9, 0, 3);
+    assert_int_equal(STAMP_LEVEL(stamp_at(5, 0)), 4);
+    assert_int_equal(run_frame(), 1);
+    display_line(0, 0, 9, 0, 3);
+    assert_int_equal(STAMP_LEVEL(stamp_at(5, 0)), 4);
+    assert_int_equal(run_frame(), 0);
+
+    /* A step later the redraw restamps it at the new step. */
+    display_age(VR17_STEP_US, 0);
+    display_line(0, 0, 9, 0, 3);
+    assert_int_equal(stamp_at(9, 0), STAMP(1, 4, 0));
+}
+
 static void test_age_polls_once_per_call_that_steps(void **state)
 {
     (void)state;
@@ -1316,6 +1394,10 @@ int main(void)
         DISPLAY_TEST(test_steep_line_steps_in_y),
         DISPLAY_TEST(test_reversed_line_steps_backwards),
         DISPLAY_TEST(test_zero_length_line_plots_one_point),
+        DISPLAY_TEST(test_line_off_the_display_plots_only_its_visible_part),
+        DISPLAY_TEST(test_half_resolution_line_is_stepped_in_pixels),
+        DISPLAY_TEST(test_line_is_drawn_by_the_next_frame),
+        DISPLAY_TEST(test_refreshed_line_brightens_and_settles),
         DISPLAY_TEST(test_age_polls_once_per_call_that_steps),
         DISPLAY_TEST(test_age_reports_change_only_while_lit),
         DISPLAY_TEST(test_sync_polls_and_beep_forwards),
