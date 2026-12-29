@@ -238,6 +238,13 @@ static int run_frame(void)
     return count_calls(CALL_DRAW);
 }
 
+/* The colors[..][] entry for a point age steps old: the newest entry for
+   ages 0 and 1, then one entry dimmer per step. */
+static int shade(int age)
+{
+    return age <= 1 ? NTTL - 1 : NTTL - age;
+}
+
 /* The painted pixel at display (x, y), (0, 0) at the lower left. */
 static uint32_t pixel_at(int x, int y)
 {
@@ -470,7 +477,7 @@ static void test_step_clock_wraps_at_24_bits(void **state)
     display_age(3 * VR17_STEP_US, 0);
     assert_int_equal(atomic_load(&now_step), 1);
     run_frame();
-    assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][NTTL - 1 - 3]);
+    assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][shade(3)]);
     assert_false(display_is_blank());
 }
 
@@ -508,11 +515,17 @@ static void test_point_decays_one_step_per_step_clock(void **state)
 
     display_point(3, 4, MAXLEVEL, 0);
 
-    /* Age a is drawn with colors[NTTL - 1 - a]; each color is shown for
-       exactly one step (the old delta queue showed the newest twice). */
+    /* The newest color is shown for two steps, so that a display refreshed
+       once per step never dims as a whole; then each older color is shown
+       for one step, and the dimmest (entry 1) at age NTTL - 1. */
+    assert_int_equal(LIFETIME, NTTL);
+    assert_int_equal(shade(0), NTTL - 1);
+    assert_int_equal(shade(1), NTTL - 1);
+    assert_int_equal(shade(2), NTTL - 2);
+    assert_int_equal(shade(LIFETIME - 1), 1);
     for (int age = 0; age < LIFETIME; age++) {
         assert_int_equal(run_frame(), 1);
-        assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][NTTL - 1 - age]);
+        assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][shade(age)]);
         assert_false(display_is_blank());
         /* One DELAY_UNIT short of the step: the next frame draws nothing. */
         assert_int_equal(display_age(VR17_STEP_US - DELAY_UNIT, 0), 0);
@@ -541,9 +554,11 @@ static void test_age_below_one_step_accumulates(void **state)
     for (int i = 0; i < 49; i++)
         assert_int_equal(display_age(VR17_STEP_US / 50, 0), 0);
     assert_int_equal(run_frame(), 0);
+    assert_int_equal(atomic_load(&now_step), 0);
     assert_int_equal(display_age(VR17_STEP_US / 50, 0), 1);
+    assert_int_equal(atomic_load(&now_step), 1);
     assert_int_equal(run_frame(), 1);
-    assert_int_equal(pixel_at(1, 1), colors[0][3][NTTL - 2]);
+    assert_int_equal(pixel_at(1, 1), colors[0][3][shade(1)]);
 }
 
 static void test_points_age_together_on_the_step_clock(void **state)
@@ -556,10 +571,10 @@ static void test_points_age_together_on_the_step_clock(void **state)
     display_age(10 * DELAY_UNIT, 0);
     display_point(200, 0, 2, 0);
     run_frame();
-    display_age(15 * DELAY_UNIT, 0);
+    display_age(15 * DELAY_UNIT + VR17_STEP_US, 0); /* to step 2 */
     assert_int_equal(run_frame(), 2); /* one tile each */
-    assert_int_equal(pixel_at(100, 0), colors[0][2][NTTL - 2]);
-    assert_int_equal(pixel_at(200, 0), colors[0][2][NTTL - 2]);
+    assert_int_equal(pixel_at(100, 0), colors[0][2][shade(2)]);
+    assert_int_equal(pixel_at(200, 0), colors[0][2][shade(2)]);
 }
 
 static void test_one_age_call_can_pass_several_steps(void **state)
@@ -571,7 +586,7 @@ static void test_one_age_call_can_pass_several_steps(void **state)
     assert_int_equal(display_age(3 * VR17_STEP_US, 0), 1);
     /* The frame shows the latest age; the ages between are skipped. */
     assert_int_equal(run_frame(), 1);
-    assert_int_equal(pixel_at(7, 7), colors[0][6][NTTL - 4]);
+    assert_int_equal(pixel_at(7, 7), colors[0][6][shade(3)]);
 }
 
 static void test_replot_restarts_decay_from_newest_age(void **state)
@@ -583,7 +598,7 @@ static void test_replot_restarts_decay_from_newest_age(void **state)
     display_point(50, 60, 4, 0);
     display_age(8 * VR17_STEP_US, 0);
     run_frame();
-    assert_int_equal(pixel_at(50, 60), colors[0][4][NTTL - 9]);
+    assert_int_equal(pixel_at(50, 60), colors[0][4][shade(8)]);
 
     display_point(50, 60, 4, 0);
     assert_int_equal(stamp_at(50, 60), STAMP(8, 4, 0));
@@ -734,7 +749,7 @@ static void test_second_color_uses_second_table(void **state)
     assert_int_equal(pixel_at(5, 5), colors[1][2][NTTL - 1]);
     display_age(2 * 100 * DELAY_UNIT, 0);
     run_frame();
-    assert_int_equal(pixel_at(5, 5), colors[1][2][NTTL - 3]);
+    assert_int_equal(pixel_at(5, 5), colors[1][2][shade(2)]);
 }
 
 static void test_close_with_lit_points_then_reinit_starts_fresh(void **state)
@@ -750,14 +765,18 @@ static void test_close_with_lit_points_then_reinit_starts_fresh(void **state)
     assert_int_equal(atomic_load(&now_step), 0);
     assert_int_equal(run_frame(), 0);
 
-    /* A fresh point takes a full step to age. */
+    /* A fresh point takes a full step to age: the partial step was
+       dropped with the old display. */
     display_point(2, 2, 3, 0);
     display_age(VR17_STEP_US - DELAY_UNIT, 0);
+    assert_int_equal(atomic_load(&now_step), 0);
     run_frame();
-    assert_int_equal(pixel_at(2, 2), colors[0][3][NTTL - 1]);
+    assert_int_equal(pixel_at(2, 2), colors[0][3][shade(0)]);
     display_age(DELAY_UNIT, 0);
+    assert_int_equal(atomic_load(&now_step), 1);
+    display_age(VR17_STEP_US, 0);
     run_frame();
-    assert_int_equal(pixel_at(2, 2), colors[0][3][NTTL - 2]);
+    assert_int_equal(pixel_at(2, 2), colors[0][3][shade(2)]);
 }
 
 /* --- Tiles --------------------------------------------------------------- */
@@ -807,21 +826,21 @@ static void test_dark_tiles_leave_the_active_list(void **state)
     run_frame();
     assert_int_equal(nactive, 3);
 
-    display_age(9 * VR17_STEP_US, 0); /* step 19: the first goes dark */
+    display_age(10 * VR17_STEP_US, 0); /* step 20: the first goes dark */
     assert_int_equal(run_frame(), 3);
     assert_int_equal(nactive, 2);
     assert_int_equal(pixel_at(0, 0), BLACK);
-    assert_int_equal(pixel_at(100, 0), colors[0][3][NTTL - 1 - 14]);
-    assert_int_equal(pixel_at(200, 0), colors[0][3][NTTL - 1 - 9]);
+    assert_int_equal(pixel_at(100, 0), colors[0][3][shade(15)]);
+    assert_int_equal(pixel_at(200, 0), colors[0][3][shade(10)]);
 
-    display_age(5 * VR17_STEP_US, 0); /* step 24: the second goes dark */
+    display_age(5 * VR17_STEP_US, 0); /* step 25: the second goes dark */
     assert_int_equal(run_frame(), 2);
     assert_int_equal(nactive, 1);
     assert_int_equal(active[0], 200 / TILE_SIZE + (1023 / TILE_SIZE) * xtiles);
     assert_int_equal(active_slot[active[0]], 0);
-    assert_int_equal(pixel_at(200, 0), colors[0][3][NTTL - 1 - 14]);
+    assert_int_equal(pixel_at(200, 0), colors[0][3][shade(15)]);
 
-    display_age(5 * VR17_STEP_US, 0); /* step 29: all dark */
+    display_age(5 * VR17_STEP_US, 0); /* step 30: all dark */
     assert_int_equal(run_frame(), 1);
     assert_int_equal(nactive, 0);
     assert_int_equal(count_stamped(), 0);
@@ -860,7 +879,7 @@ static void test_stopped_simulator_freezes_the_display(void **state)
     /* No simulated time passes: frames redraw nothing, nothing fades. */
     for (int i = 0; i < 10; i++)
         assert_int_equal(run_frame(), 0);
-    assert_int_equal(pixel_at(5, 5), colors[0][4][NTTL - 4]);
+    assert_int_equal(pixel_at(5, 5), colors[0][4][shade(3)]);
 }
 
 static void test_repaint_redraws_every_tile(void **state)
@@ -892,7 +911,7 @@ static void test_frame_clears_stamps_of_dark_pixels_only(void **state)
     assert_int_equal(stamp_at(3, 3), 0);
     assert_int_not_equal(stamp_at(4, 3), 0);
     assert_int_equal(pixel_at(3, 3), BLACK);
-    assert_int_equal(pixel_at(4, 3), colors[0][2][NTTL - 2]);
+    assert_int_equal(pixel_at(4, 3), colors[0][2][shade(1)]);
 }
 
 /* --- Two threads ---------------------------------------------------------- */
@@ -948,7 +967,7 @@ static void test_frames_race_plotting_without_losing_points(void **state)
             uint32_t want = BLACK;
 
             if (s != 0 && step_age(now, STAMP_STEP(s)) < LIFETIME) {
-                want = colors[0][STAMP_LEVEL(s)][NTTL - 1 - step_age(now, STAMP_STEP(s))];
+                want = colors[0][STAMP_LEVEL(s)][shade((int)step_age(now, STAMP_STEP(s)))];
                 lit++;
             }
             if (fake.frame[(size_t)y * xpixels + x] != NEVER_DRAWN || s != 0)

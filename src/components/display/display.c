@@ -359,6 +359,13 @@ static struct display displays[] = {
  *
  * Stamps are rounded to the step clock, so a point plotted late in a
  * step dims at the same moment as one plotted early in it.
+ *
+ * Because display_frame() samples the stamps at arbitrary moments rather
+ * than in step with the simulator, anything that changes from one
+ * refresh to the next shows as flicker. Two rules keep a steadily
+ * refreshed display solid: a new point holds full brightness for two
+ * steps (see AGE_SHADE), and a point brightened by being redrawn stays
+ * brightened (see intensify()).
  */
 
 /* Pixel stamp layout; 0 is a dark pixel. */
@@ -371,9 +378,25 @@ static struct display displays[] = {
 #define STAMP_LEVEL(S)  (((S) >> 1) & 0x3f)
 #define STAMP_COLOR(S)  ((S) & 1)
 
-/* Steps a point stays visible: age a is drawn with colors[..][NTTL-1-a],
-   and colors[..][0] is black. */
-#define LIFETIME (NTTL - 1)
+/*
+ * Steps a point stays visible, and the colors[..][] entry for each age
+ * (entry 0 is black). A point shows at full brightness for its first two
+ * steps, ages 0 and 1, then dims one entry per step down to entry 1 at
+ * age NTTL - 1.
+ *
+ * Why two steps: many programs refresh about once per step. An Imlac
+ * syncs its display list to 40 Hz, which is the 25 ms step of a P31
+ * display. The refresh and the step clock both run on simulated time,
+ * but they drift against each other, so the step clock often passes
+ * just before the refresh. For that moment the whole screen is one step
+ * old. With only age 0 at full brightness, every frame drawn then showed
+ * the whole screen one level dimmer (about 84% for P31), and the screen
+ * pulsed visibly: SSV showed 4 to 9 such frames a second. The old delta
+ * queue showed the newest color for two steps as an accident of its TTL
+ * counting; that hid this, and is kept here on purpose.
+ */
+#define LIFETIME NTTL
+#define AGE_SHADE(AGE) (NTTL - ((AGE) > 0 ? (AGE) : 1))
 
 #define TILE_SHIFT  5
 #define TILE_SIZE   (1 << TILE_SHIFT)
@@ -539,7 +562,7 @@ draw_tile(int tile, uint32_t now)
                     memory_order_relaxed, memory_order_relaxed);
                 continue;
             }
-            out[x] = colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][NTTL - 1 - age];
+            out[x] = colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][AGE_SHADE(age)];
             lit = true;
         }
     }

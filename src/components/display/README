@@ -42,7 +42,11 @@ Phosphor decay: the simulator thread only stamps pixels (the step it
 was lit on, level and color) and marks their 32x32 tile dirty; all
 points age together on one step clock driven by simulated time. A
 frame callback on the SDL thread redraws the dirty tiles, and every
-partly lit tile when the clock steps. See the comments in display.c.
+partly lit tile when the clock steps. Because frames sample the stamps
+at arbitrary moments, a new point holds full brightness for two steps
+and a point brightened by redrawing stays brightened; otherwise a
+display refreshed about once per step (an Imlac at 40 Hz, a VT11)
+pulses or flickers. See the comments in display.c.
 
 Started from VC8E simulator by Douglas W. Jones
 (distribution 5, of Feb 4, 1997);
