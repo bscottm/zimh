@@ -344,6 +344,7 @@ vt_reset(DEVICE *dptr)
     if (!(dptr->flags & DEV_DIS))
         vt11_reset(dptr, DEB_VT11);
     vid_register_quit_callback (&vt_quit_callback);
+    vid_set_beep_duration (BEEP_SHORT);   /* Lunar Lander beeps a lot */
     sim_debug (DEB_INT, &vt_dev, "CLR_INT(all)\n");
     CLR_INT (VTST);
     CLR_INT (VTLP);

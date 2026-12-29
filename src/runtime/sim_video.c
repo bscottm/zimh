@@ -7,21 +7,20 @@
    11-Jun-2013  MB      First version
 */
 
-// For Windows gcc, clang, MSVC:
-#define _USE_MATH_DEFINES
-
 #if defined(HAVE_LIBPNG) && defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
 #include <png.h>
 #endif
 #include <stdbool.h>
 #include <stdint.h>
-#include <math.h>
 
 #include "sim_video.h"
 #include "sim_video_internal.h"
 #include "scp.h"
 #include "string_util.h"
+#include "simvideo/video_beep.h"
+#include "simvideo/video_frame.h"
 #include "simvideo/video_geometry.h"
+#include "simvideo/video_pixels.h"
 
 int32_t vid_cursor_x;
 int32_t vid_cursor_y;
@@ -450,23 +449,27 @@ static int SDL_SavePNG_RW(SDL_Surface *surface, SDL_RWops *dst, int freedst)
     simulator thread and runs the SDL event loop on the main thread.
 
     Simulator threads never call SDL video functions themselves.  They
-    post user events of the registered type vid_event_type to the loop:
+    draw into each window's frame buffer (vid_pixels, under
+    vid_draw_mutex) and post user events of the registered type
+    vid_event_type to the loop:
 
-    - Notifications (draw, refresh, cursor, warp, size, fullscreen, beep)
-      are fire-and-forget.
+    - Notifications (refresh, cursor, warp, size, fullscreen, beep) are
+      fire-and-forget.
     - Requests (open, close, show, screenshot) carry a vid_request_t and
       block on a condition variable until the loop has handled them.
 
     The loop dispatches user events through vid_event_table, indexed by
-    vid_event_code_t.
+    vid_event_code_t.  Between events it presents refreshed windows,
+    uploading what was drawn since the last present, at most once per
+    frame period, and runs frame callbacks on their step clocks (see
+    vid_service_windows()).
  */
 
 typedef enum {
-    EVENT_REDRAW = 1,                                   /* present a window's frame */
+    EVENT_REDRAW = 1,                                   /* a window was refreshed */
     EVENT_CLOSE,                                        /* close a window (request) */
     EVENT_CURSOR,                                       /* new cursor */
     EVENT_WARP,                                         /* warp mouse position */
-    EVENT_DRAW,                                         /* draw/blit a region */
     EVENT_SHOW,                                         /* SHOW VIDEO (request) */
     EVENT_OPEN,                                         /* open a window (request) */
     EVENT_EXIT,                                         /* simulator thread done */
@@ -514,8 +517,7 @@ typedef struct {
 
 static t_stat vid_screenshot_displays (const char *filename);
 static t_stat _vid_show_video (FILE* st, UNIT* uptr, int32_t val, const void* desc);
-static void vid_beep_event (void);
-static void vid_beep_setup (int duration_ms, int tone_frequency);
+static void vid_beep_start (void);
 static void vid_beep_cleanup (void);
 static void vid_controllers_cleanup (void);
 static int vid_resize_window (VID_DISPLAY *vptr, int w, int h);
@@ -528,23 +530,26 @@ int32_t vid_width;
 int32_t vid_height;
 bool vid_ready;
 char vid_title[128];
-SDL_Texture *vid_texture;                               /* video buffer in GPU */
-SDL_Texture *vid_canvas;                                /* blended frame, render target */
+SDL_Texture *vid_texture;                               /* the frame, in the GPU */
 SDL_Renderer *vid_renderer;
 SDL_Window *vid_window;                                 /* window handle */
-SDL_PixelFormat *vid_format;
 uint32_t vid_windowID;
-SDL_mutex *vid_draw_mutex;                              /* window update mutex */
+SDL_mutex *vid_draw_mutex;                              /* guards the three below */
+uint32_t *vid_pixels;                                   /* the frame, vid_width x vid_height */
+vid_rect_t vid_dirty;                                   /* drawn since the last upload */
+vid_blend_t vid_blend;                                  /* how draws combine with the frame */
 SDL_Cursor *vid_cursor;                                 /* current cursor */
 bool vid_cursor_visible;                                /* cursor visibility state */
 DEVICE *vid_dev;
 bool vid_key_state[SDL_NUM_SCANCODES];
 VID_DISPLAY *next;
-bool vid_blending;
-SDL_Rect *vid_dst_last;
-SDL_Rect vid_rect;
-uint32_t *vid_data_last;
-SDL_atomic_t vid_redraw_pending;                        /* EVENT_REDRAW queued */
+SDL_atomic_t vid_redraw_pending;                        /* refreshed, not yet presented */
+/* Used only on the SDL thread: */
+uint32_t vid_present_due;                               /* earliest next present (ticks) */
+unsigned vid_presents;                                  /* paced presents, for tests */
+VID_FRAME_CALLBACK vid_frame_cb;                        /* step-clock callback, or NULL */
+void *vid_frame_arg;
+vid_clock_t vid_frame_clock;                            /* vid_frame_cb's step clock */
 };
 
 static VID_DISPLAY vid_first;
@@ -846,9 +851,12 @@ vptr->vid_width = width;
 vptr->vid_height = height;
 vptr->vid_mouse_captured = false;
 vptr->vid_cursor_visible = (vptr->vid_flags & SIM_VID_INPUTCAPTURED) != 0;
-vptr->vid_blending = false;
-vptr->vid_canvas = NULL;
 vptr->vid_ready = false;
+vptr->vid_pixels = NULL;
+vptr->vid_blend = VID_BLEND_NONE;
+vptr->vid_frame_cb = NULL;
+vptr->vid_frame_arg = NULL;
+vptr->vid_presents = 0;
 
 SDL_AtomicSet (&vptr->vid_redraw_pending, 0);
 
@@ -883,14 +891,14 @@ return SCPE_OK;
 t_stat vid_open_window (VID_DISPLAY **vptr, DEVICE *dptr, const char *title, uint32_t width, uint32_t height, int flags)
 {
 t_stat r;
-*vptr = (VID_DISPLAY *)malloc (sizeof (VID_DISPLAY));
+
+/* The SDL thread links the window into the window list once it is
+   open, and unlinks it when it closes. */
+*vptr = (VID_DISPLAY *)calloc (1, sizeof (VID_DISPLAY));
 if (*vptr == NULL)
     return SCPE_NXM;
-(*vptr)->next = vid_first.next;
-vid_first.next = *vptr;
 r = vid_init_window (*vptr, dptr, title, width, height, flags);
 if (r != SCPE_OK) {
-    vid_first.next = (*vptr)->next;
     free (*vptr);
     *vptr = NULL;
     return r;
@@ -928,12 +936,31 @@ if (vid_first.vid_active_window)
 return SCPE_OK;
 }
 
+/* Close every open window.  Walks the window list, so it runs on the SDL
+   thread (or with no event loop running). */
+static void vid_close_all_now (void *arg)
+{
+VID_DISPLAY *vptr, *next;
+
+(void)arg;
+vid_close ();
+for (vptr = vid_first.next; vptr != NULL; vptr = next) {
+    next = vptr->next;
+    vid_close_window (vptr);
+    }
+}
+
 t_stat vid_close_all (void)
 {
-VID_DISPLAY *vptr;
-vid_close ();
-for (vptr = vid_first.next; vptr != NULL; vptr = vptr->next)
-    vid_close_window (vptr);
+vid_request_t req;
+
+if (!SDL_AtomicGet (&vid_loop_running)) {              /* no SDL thread: run here */
+    vid_close_all_now (NULL);
+    return SCPE_OK;
+    }
+memset (&req, 0, sizeof (req));
+req.call = vid_close_all_now;
+vid_request (EVENT_CALL, &req);
 return SCPE_OK;
 }
 
@@ -985,9 +1012,11 @@ if (SDL_SemTryWait (vid_mouse_events.sem) == 0) {
 return stat;
 }
 
+/* Frames are ARGB8888 (0xAARRGGBB as a 32-bit value) in every window, so
+   colors map the same way whether or not the window is open. */
 uint32_t vid_map_rgb_window (VID_DISPLAY *vptr, uint8_t r, uint8_t g, uint8_t b)
 {
-return SDL_MapRGB (vptr->vid_format, r, g, b);
+return vid_map_rgba_window (vptr, r, g, b, 0xff);
 }
 
 uint32_t vid_map_rgb (uint8_t r, uint8_t g, uint8_t b)
@@ -997,58 +1026,29 @@ return vid_map_rgb_window (&vid_first, r, g, b);
 
 uint32_t vid_map_rgba_window (VID_DISPLAY *vptr, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
-return SDL_MapRGBA (vptr->vid_format, r, g, b, a);
+(void)vptr;
+return ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
+/* Draw the w x h pixels at buf into vptr's frame at (x, y): clipped to
+   the frame, combined by the window's alpha mode, and added to the dirty
+   rectangle that the next present uploads.  Any thread may draw; a
+   window that is not open (or no longer is) ignores the draw. */
 void vid_draw_window (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
 {
-SDL_Rect *vid_dst, *last;
-uint32_t *vid_data;
+vid_rect_t r = {x, y, w, h};
+int src_x, src_y;
 
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_draw(%d, %d, %d, %d)\n", x, y, w, h);
-
-SDL_LockMutex (vptr->vid_draw_mutex);                         /* Synchronize to check region dimensions */
-last = vptr->vid_dst_last;
-if (last                               &&               /* As yet unprocessed draw rectangle? */
-    (last->x == x) && (last->y == y) &&                 /* AND identical position? */
-    (last->w == w) && (last->h == h)) {                 /* AND identical dimensions? */
-    memcpy (vptr->vid_data_last, buf, w*h*sizeof(*buf));/* Replace region contents */
-    SDL_UnlockMutex (vptr->vid_draw_mutex);                   /* Done */
+if (vptr->vid_draw_mutex == NULL)                       /* never opened, or closed */
     return;
+SDL_LockMutex (vptr->vid_draw_mutex);
+if ((vptr->vid_pixels != NULL) &&
+    vid_clip_draw (vptr->vid_width, vptr->vid_height, &r, &src_x, &src_y)) {
+    vid_blit (vptr->vid_pixels, vptr->vid_width, r, buf + (size_t)src_y * w + src_x, w, vptr->vid_blend);
+    vid_rect_union (&vptr->vid_dirty, r);
     }
 SDL_UnlockMutex (vptr->vid_draw_mutex);
-
-vid_dst = (SDL_Rect *)malloc (sizeof(*vid_dst));
-if (!vid_dst) {
-    sim_printf ("%s: vid_draw() memory allocation error\n", vid_dname(vptr->vid_dev));
-    return;
-    }
-vid_dst->x = x;
-vid_dst->y = y;
-vid_dst->w = w;
-vid_dst->h = h;
-vid_data = (uint32_t *)malloc (w*h*sizeof(*buf));
-if (!vid_data) {
-    sim_printf ("%s: vid_draw() memory allocation error\n", vid_dname(vptr->vid_dev));
-    free (vid_dst);
-    return;
-    }
-memcpy (vid_data, buf, w*h*sizeof(*buf));
-SDL_LockMutex (vptr->vid_draw_mutex);         /* protect vid_dst_last & vid_data_last */
-vptr->vid_dst_last = vid_dst;
-vptr->vid_data_last = vid_data;
-SDL_UnlockMutex (vptr->vid_draw_mutex);       /* done protection */
-if (!vid_post (vptr, EVENT_DRAW, vid_dst, vid_data)) {
-    sim_printf ("%s: vid_draw() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    SDL_LockMutex (vptr->vid_draw_mutex);     /* never merge into freed memory */
-    if (vptr->vid_dst_last == vid_dst) {
-        vptr->vid_dst_last = NULL;
-        vptr->vid_data_last = NULL;
-        }
-    SDL_UnlockMutex (vptr->vid_draw_mutex);
-    free (vid_dst);
-    free (vid_data);
-    }
 }
 
 void vid_draw (int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
@@ -1056,9 +1056,30 @@ void vid_draw (int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
 vid_draw_window (&vid_first, x, y, w, h, buf);
 }
 
+/* A cursor for the SDL thread to make.  SDL_CreateCursor() is a video
+   call, so a simulator thread only describes the cursor. */
+typedef struct {
+    uint32_t width, height, hot_x, hot_y;
+    bool visible;
+    size_t bytes;                                       /* in each of data and mask */
+    uint8_t bits[];                                     /* data, then mask */
+} vid_cursor_spec_t;
+
 t_stat vid_set_cursor_window (VID_DISPLAY *vptr, bool visible, uint32_t width, uint32_t height, uint8_t *data, uint8_t *mask, uint32_t hot_x, uint32_t hot_y)
 {
-SDL_Cursor *cursor = SDL_CreateCursor (data, mask, width, height, hot_x, hot_y);
+size_t bytes = ((size_t)width * height + 7) / 8;
+vid_cursor_spec_t *spec = (vid_cursor_spec_t *)malloc (sizeof (*spec) + 2 * bytes);
+
+if (spec == NULL)
+    return SCPE_MEM;
+spec->width = width;
+spec->height = height;
+spec->hot_x = hot_x;
+spec->hot_y = hot_y;
+spec->visible = visible;
+spec->bytes = bytes;
+memcpy (spec->bits, data, bytes);
+memcpy (spec->bits + bytes, mask, bytes);
 
 sim_debug (SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_set_cursor(%s, %d, %d) Setting New Cursor\n", visible ? "visible" : "invisible", width, height);
 if (sim_deb) {
@@ -1077,9 +1098,9 @@ if (sim_deb) {
         }
     }
 
-if (!vid_post (vptr, EVENT_CURSOR, cursor, (void *)((size_t)visible))) {
+if (!vid_post (vptr, EVENT_CURSOR, spec, NULL)) {
     sim_printf ("%s: vid_set_cursor() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    SDL_FreeCursor (cursor);
+    free (spec);
     }
 
 return SCPE_OK;
@@ -1138,8 +1159,9 @@ vid_set_cursor_position_window (&vid_first, x, y);
 
 void vid_refresh_window (VID_DISPLAY *vptr)
 {
-/* One queued redraw per window is enough: the handler presents the
-   window's latest frame. */
+/* One pending refresh per window is enough: the SDL thread presents the
+   window's latest frame, then clears vid_redraw_pending.  The event only
+   wakes the loop. */
 if (!SDL_AtomicCAS (&vptr->vid_redraw_pending, 0, 1)) {
     sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_refresh() - Refresh Already Queued\n");
     return;
@@ -1783,16 +1805,12 @@ if (SDL_SemWait (vid_mouse_events.sem) == 0) {
 
 void vid_set_window_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 {
-vptr->vid_rect.h = h;
-vptr->vid_rect.w = w;
 if (!vid_post (vptr, EVENT_SIZE, VID_DIM_DATA (w), VID_DIM_DATA (h)))
     sim_printf ("%s: vid_set_window_size() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
 }
 
 void vid_render_set_logical_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 {
-vptr->vid_rect.h = h;
-vptr->vid_rect.w = w;
 if (!vid_post (vptr, EVENT_LOGICAL, VID_DIM_DATA (w), VID_DIM_DATA (h)))
     sim_printf ("%s: vid_render_set_logical_size() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
 }
@@ -1893,62 +1911,80 @@ static void vid_stretch (VID_DISPLAY *vptr, SDL_Rect *r)
     r->h = box.h;
 }
 
-/* Give a blending window a frame-sized render target that accumulates
-   the blended frame. The backbuffer cannot do that: GPU renderers leave
-   it undefined after every present. Returns false, and blending falls
-   back to drawing on the backbuffer, if render targets are unsupported
-   or the target cannot be made. */
-static bool vid_ensure_canvas (VID_DISPLAY *vptr)
+/* Copy what was drawn since the last upload from vptr's frame buffer to
+   its texture.  The texture is the same size as the frame, so a dirty
+   rectangle lands at the same place, read with the frame's own pitch. */
+static void vid_upload (VID_DISPLAY *vptr)
 {
-    if (vptr->vid_canvas != NULL)
-        return true;
-    if (!SDL_RenderTargetSupported (vptr->vid_renderer))
-        return false;
-    vptr->vid_canvas = SDL_CreateTexture (vptr->vid_renderer,
-                                          SDL_PIXELFORMAT_ARGB8888,
-                                          SDL_TEXTUREACCESS_TARGET,
-                                          vptr->vid_width, vptr->vid_height);
-    if (vptr->vid_canvas == NULL)
-        return false;
-    SDL_SetTextureBlendMode (vptr->vid_canvas, SDL_BLENDMODE_NONE);
-    SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_canvas);
-    SDL_SetRenderDrawColor (vptr->vid_renderer, 0, 0, 0, 255);
-    SDL_RenderClear (vptr->vid_renderer);
-    SDL_SetRenderTarget (vptr->vid_renderer, NULL);
-    return true;
+SDL_LockMutex (vptr->vid_draw_mutex);
+if (!vid_rect_is_empty (vptr->vid_dirty)) {
+    vid_rect_t d = vptr->vid_dirty;
+    SDL_Rect r = {d.x, d.y, d.w, d.h};
+    const uint32_t *src = vptr->vid_pixels + (size_t)d.y * vptr->vid_width + d.x;
+
+    if (SDL_UpdateTexture (vptr->vid_texture, &r, src, vptr->vid_width * (int)sizeof (*src)))
+        sim_printf ("%s: vid_upload() - SDL_UpdateTexture error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
+    memset (&vptr->vid_dirty, 0, sizeof (vptr->vid_dirty));
+    }
+SDL_UnlockMutex (vptr->vid_draw_mutex);
 }
 
+/* True if vptr has drawn pixels not yet uploaded. */
+static bool vid_has_dirty (VID_DISPLAY *vptr)
+{
+bool dirty;
+
+SDL_LockMutex (vptr->vid_draw_mutex);
+dirty = !vid_rect_is_empty (vptr->vid_dirty);
+SDL_UnlockMutex (vptr->vid_draw_mutex);
+return dirty;
+}
+
+/* Upload vptr's frame and show it, scaled into the window. */
 static void vid_update (VID_DISPLAY *vptr)
 {
 SDL_Rect vid_dst;
-SDL_Texture *frame = (vptr->vid_canvas != NULL) ? vptr->vid_canvas : vptr->vid_texture;
+
+vid_upload (vptr);
 vid_stretch(vptr, &vid_dst);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
 /* Filter a frame drawn smaller than its native size, so thin vectors and
    text survive being shrunk to fit the screen; keep enlarged pixels
    sharp. */
-SDL_SetTextureScaleMode (frame, ((vid_dst.w < vptr->vid_width) || (vid_dst.h < vptr->vid_height)) ?
-                                SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+SDL_SetTextureScaleMode (vptr->vid_texture, ((vid_dst.w < vptr->vid_width) || (vid_dst.h < vptr->vid_height)) ?
+                                            SDL_ScaleModeLinear : SDL_ScaleModeNearest);
 #endif
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Video Update Event: \n");
 if (sim_deb)
     fflush (sim_deb);
-if (vptr->vid_blending && (vptr->vid_canvas == NULL))
-    SDL_RenderPresent (vptr->vid_renderer);         /* drawn on the backbuffer */
-else {
-    if (SDL_RenderClear (vptr->vid_renderer))
-        sim_printf ("%s: Video Update Event: SDL_RenderClear error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    if (SDL_RenderCopy (vptr->vid_renderer, frame, NULL, &vid_dst))
-        sim_printf ("%s: Video Update Event: SDL_RenderCopy error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    SDL_RenderPresent (vptr->vid_renderer);
-    }
+if (SDL_RenderClear (vptr->vid_renderer))
+    sim_printf ("%s: Video Update Event: SDL_RenderClear error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
+if (SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, NULL, &vid_dst))
+    sim_printf ("%s: Video Update Event: SDL_RenderCopy error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
+SDL_RenderPresent (vptr->vid_renderer);
 }
 
-static void vid_update_cursor (VID_DISPLAY *vptr, SDL_Cursor *cursor,
-                               bool visible)
+/* Present a refreshed window and hold its next present for one frame
+   period.  The pending flag is cleared first, so a refresh made while
+   presenting is presented next time. */
+static void vid_present (VID_DISPLAY *vptr, uint32_t now)
 {
-if (!cursor)
+SDL_AtomicSet (&vptr->vid_redraw_pending, 0);
+vid_update (vptr);
+vptr->vid_present_due = now + VID_FRAME_PERIOD_MS;
+vptr->vid_presents++;
+}
+
+static void vid_update_cursor (VID_DISPLAY *vptr, const vid_cursor_spec_t *spec)
+{
+bool visible = spec->visible;
+SDL_Cursor *cursor = SDL_CreateCursor (spec->bits, spec->bits + spec->bytes, (int)spec->width, (int)spec->height,
+                                       (int)spec->hot_x, (int)spec->hot_y);
+
+if (!cursor) {
+    sim_printf ("%s: vid_set_cursor() SDL_CreateCursor error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
     return;
+    }
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Cursor Update Event: Previously %s, Now %s, New Cursor object at: %p, Old Cursor object at: %p\n",
                             SDL_ShowCursor(-1) ? "visible" : "invisible", visible ? "visible" : "invisible", cursor, vptr->vid_cursor);
 SDL_SetCursor (cursor);
@@ -1970,40 +2006,11 @@ vid_warp_to_native (vptr, vid_cursor_x, vid_cursor_y);
 SDL_PumpEvents ();
 }
 
-static void vid_draw_region (VID_DISPLAY *vptr, SDL_UserEvent *event)
-{
-SDL_Rect *vid_dst = (SDL_Rect *)event->data1;
-uint32_t *buf = (uint32_t *)event->data2;
-
-sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Draw Region Event: (%d,%d,%d,%d)\n", vid_dst->x, vid_dst->x, vid_dst->w, vid_dst->h);
-
-SDL_LockMutex (vptr->vid_draw_mutex);
-if (vid_dst == vptr->vid_dst_last) {
-    vptr->vid_dst_last = NULL;
-    vptr->vid_data_last = NULL;
-    }
-SDL_UnlockMutex (vptr->vid_draw_mutex);
-
-if (vptr->vid_blending) {
-    SDL_UpdateTexture(vptr->vid_texture, vid_dst, buf, vid_dst->w*sizeof(*buf));
-    if (vid_ensure_canvas (vptr)) {                 /* blend into the frame */
-        SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_canvas);
-        SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, vid_dst, vid_dst);
-        SDL_SetRenderTarget (vptr->vid_renderer, NULL);
-        }
-    else
-        SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, vid_dst, vid_dst);
-    }
-else
-    if (SDL_UpdateTexture(vptr->vid_texture, vid_dst, buf, vid_dst->w*sizeof(*buf)))
-        sim_printf ("%s: vid_draw_region() - SDL_UpdateTexture error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-
-free (vid_dst);
-free (buf);
-event->data1 = NULL;
-}
-
-/* Free whatever SDL resources vptr holds; safe on a partly made window. */
+/* Free whatever resources vptr holds; safe on a partly made window.  The
+   frame buffer goes under the draw mutex, so a draw racing with the
+   close finds it gone; the mutex itself goes last.  A thread still
+   drawing into a window while another closes it can still lose that
+   race: close a window from the thread that draws into it. */
 static void vid_free_window (VID_DISPLAY *vptr)
 {
 if (vptr->vid_cursor) {
@@ -2013,18 +2020,24 @@ if (vptr->vid_cursor) {
 if (vptr->vid_texture != NULL)
     SDL_DestroyTexture(vptr->vid_texture);
 vptr->vid_texture = NULL;
-if (vptr->vid_canvas != NULL)
-    SDL_DestroyTexture(vptr->vid_canvas);
-vptr->vid_canvas = NULL;
 if (vptr->vid_renderer != NULL)
     SDL_DestroyRenderer(vptr->vid_renderer);
 vptr->vid_renderer = NULL;
 if (vptr->vid_window != NULL)
     SDL_DestroyWindow(vptr->vid_window);
 vptr->vid_window = NULL;
-if (vptr->vid_draw_mutex != NULL)
-    SDL_DestroyMutex (vptr->vid_draw_mutex);
-vptr->vid_draw_mutex = NULL;
+if (vptr->vid_draw_mutex != NULL) {
+    SDL_mutex *mutex = vptr->vid_draw_mutex;
+
+    SDL_LockMutex (mutex);
+    free (vptr->vid_pixels);
+    vptr->vid_pixels = NULL;
+    vptr->vid_draw_mutex = NULL;
+    SDL_UnlockMutex (mutex);
+    SDL_DestroyMutex (mutex);
+    }
+free (vptr->vid_pixels);                                /* if the mutex never was */
+vptr->vid_pixels = NULL;
 }
 
 /* Create vptr's window, renderer and texture on the SDL thread and fit
@@ -2061,8 +2074,21 @@ if (!vptr->vid_texture) {
     vid_free_window (vptr);
     return 0;
     }
+/* Blending happens in the frame buffer; the texture is copied as is. */
+SDL_SetTextureBlendMode (vptr->vid_texture, SDL_BLENDMODE_NONE);
 
-vptr->vid_format = SDL_AllocFormat (SDL_PIXELFORMAT_ARGB8888);
+/* The frame starts black, all of it to be uploaded on the first present. */
+vptr->vid_pixels = (uint32_t *)malloc ((size_t)vptr->vid_width * vptr->vid_height * sizeof (*vptr->vid_pixels));
+if (vptr->vid_pixels == NULL) {
+    sim_printf ("%s: Can't allocate a %dx%d frame buffer\n", vid_dname(vptr->vid_dev), vptr->vid_width, vptr->vid_height);
+    vid_free_window (vptr);
+    return 0;
+    }
+vid_fill (vptr->vid_pixels, (size_t)vptr->vid_width * vptr->vid_height, VID_PIXEL_BLACK);
+vptr->vid_dirty.x = vptr->vid_dirty.y = 0;
+vptr->vid_dirty.w = vptr->vid_width;
+vptr->vid_dirty.h = vptr->vid_height;
+vptr->vid_present_due = SDL_GetTicks ();
 
 {
 int percent = vid_resize_window (vptr, vptr->vid_width, vptr->vid_height);
@@ -2093,40 +2119,39 @@ else
     SDL_SetWindowTitle (vptr->vid_window, vptr->vid_title);
 
 memset (&vptr->vid_key_state, 0, sizeof(vptr->vid_key_state));
-vptr->vid_dst_last = NULL;
-vptr->vid_data_last = NULL;
 
 SDL_AtomicIncRef (&vid_active);
 return 1;
 }
 
+/* Set how later draws into vptr combine with its frame (SIM_ALPHA_*).
+   Blending is done in software, in the frame buffer, so it accumulates
+   the same way on every renderer and is what screenshots capture. */
 t_stat vid_set_alpha_mode (VID_DISPLAY *vptr, int mode)
 {
-SDL_BlendMode x;
+vid_blend_t blend;
+
 switch (mode) {
     case SIM_ALPHA_NONE:
-        vptr->vid_blending = false;
-        x = SDL_BLENDMODE_NONE;
+        blend = VID_BLEND_NONE;
         break;
     case SIM_ALPHA_BLEND:
-        vptr->vid_blending = true;
-        x = SDL_BLENDMODE_BLEND;
+        blend = VID_BLEND_BLEND;
         break;
     case SIM_ALPHA_ADD:
-        vptr->vid_blending = true;
-        x = SDL_BLENDMODE_ADD;
+        blend = VID_BLEND_ADD;
         break;
     case SIM_ALPHA_MOD:
-        vptr->vid_blending = true;
-        x = SDL_BLENDMODE_MOD;
+        blend = VID_BLEND_MOD;
         break;
     default:
         return SCPE_ARG;
     }
-if (SDL_SetTextureBlendMode (vptr->vid_texture, x))
-    return SCPE_IERR;
-if (SDL_SetRenderDrawBlendMode (vptr->vid_renderer, x))
-    return SCPE_IERR;
+if (vptr->vid_draw_mutex != NULL)
+    SDL_LockMutex (vptr->vid_draw_mutex);
+vptr->vid_blend = blend;
+if (vptr->vid_draw_mutex != NULL)
+    SDL_UnlockMutex (vptr->vid_draw_mutex);
 return SCPE_OK;
 }
 
@@ -2288,16 +2313,18 @@ vid_video_inited = true;
 return true;
 }
 
+/* A refresh only wakes the loop: vid_service_windows() presents the
+   window when its frame period allows. */
 static void vid_on_redraw (VID_DISPLAY *vptr, SDL_UserEvent *event)
 {
+(void)vptr;
 (void)event;
-SDL_AtomicSet (&vptr->vid_redraw_pending, 0);           /* later refreshes queue again */
-vid_update (vptr);
 }
 
 static void vid_on_cursor (VID_DISPLAY *vptr, SDL_UserEvent *event)
 {
-vid_update_cursor (vptr, (SDL_Cursor *)event->data1, (bool)((size_t)event->data2));
+vid_update_cursor (vptr, (const vid_cursor_spec_t *)event->data1);
+free (event->data1);
 event->data1 = NULL;
 }
 
@@ -2307,16 +2334,11 @@ static void vid_on_warp (VID_DISPLAY *vptr, SDL_UserEvent *event)
 vid_warp_position (vptr);
 }
 
-static void vid_on_draw (VID_DISPLAY *vptr, SDL_UserEvent *event)
-{
-vid_draw_region (vptr, event);
-}
-
 static void vid_on_beep (VID_DISPLAY *vptr, SDL_UserEvent *event)
 {
 (void)vptr;
 (void)event;
-vid_beep_event ();
+vid_beep_start ();
 }
 
 static void vid_on_fullscreen (VID_DISPLAY *vptr, SDL_UserEvent *event)
@@ -2345,6 +2367,10 @@ if (!vid_init_video () || !vid_new_window (vptr)) {
     }
 if (first)
     vid_controllers_setup (vptr->vid_dev);
+if (vptr != &vid_first) {                               /* vid_first heads the list */
+    vptr->next = vid_first.next;
+    vid_first.next = vptr;
+    }
 vptr->vid_ready = true;
 sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_on_open() - Window %u open\n", vptr->vid_windowID);
 vid_complete (req, SCPE_OK);
@@ -2390,7 +2416,6 @@ static const vid_event_entry_t vid_event_table[] = {
     [EVENT_CLOSE]      = {"CLOSE",      false, NULL,              vid_on_close},
     [EVENT_CURSOR]     = {"CURSOR",     true,  vid_on_cursor,     NULL},
     [EVENT_WARP]       = {"WARP",       true,  vid_on_warp,       NULL},
-    [EVENT_DRAW]       = {"DRAW",       true,  vid_on_draw,       NULL},
     [EVENT_SHOW]       = {"SHOW",       false, NULL,              vid_on_show},
     [EVENT_OPEN]       = {"OPEN",       false, NULL,              vid_on_open},
     [EVENT_EXIT]       = {"EXIT",       false, NULL,              NULL},
@@ -2427,18 +2452,8 @@ entry->request (req);
    consumed. */
 static void vid_discard_event (SDL_UserEvent *event)
 {
-switch (event->code) {
-    case EVENT_DRAW:
-        free (event->data1);
-        free (event->data2);
-        break;
-    case EVENT_CURSOR:
-        if (event->data1 != NULL)
-            SDL_FreeCursor ((SDL_Cursor *)event->data1);
-        break;
-    default:
-        break;
-    }
+if (event->code == EVENT_CURSOR)
+    free (event->data1);                                /* a vid_cursor_spec_t */
 event->data1 = event->data2 = NULL;
 }
 
@@ -2549,6 +2564,84 @@ switch (event->type) {
 return true;
 }
 
+/* --- SDL thread: frames ----------------------------------------------- */
+
+static int vid_beep_service (void);
+
+/* Run vptr's frame callback if its step clock is due.  Whatever the
+   callback draws is presented without a refresh. */
+static void vid_run_frame_callback (VID_DISPLAY *vptr, uint32_t now)
+{
+if (!vid_clock_tick (&vptr->vid_frame_clock, now))
+    return;
+vptr->vid_frame_cb (vptr, vptr->vid_frame_arg);
+if (vptr->vid_ready && vid_has_dirty (vptr))
+    SDL_AtomicSet (&vptr->vid_redraw_pending, 1);
+}
+
+/* The loop's work between events: run due frame callbacks, present the
+   refreshed windows whose frame period is up, and stop the beep's audio
+   once it is silent.  Returns how long the loop may sleep before there
+   is more to do, in milliseconds, or -1 for "until an event arrives". */
+static int vid_service_windows (void)
+{
+uint32_t now = SDL_GetTicks ();
+int sleep = vid_beep_service ();
+VID_DISPLAY *vptr;
+
+for (vptr = &vid_first; vptr != NULL; vptr = vptr->next) {
+    if (vptr->vid_ready && (vptr->vid_frame_cb != NULL))
+        vid_run_frame_callback (vptr, now);
+    if (!vptr->vid_ready)                               /* not open, or closed by its callback */
+        continue;
+    if (vptr->vid_frame_cb != NULL)
+        vid_sleep_until (&sleep, vid_clock_wait (&vptr->vid_frame_clock, now));
+    if (SDL_AtomicGet (&vptr->vid_redraw_pending)) {
+        if (vid_ms_reached (vptr->vid_present_due, now))
+            vid_present (vptr, now);
+        else
+            vid_sleep_until (&sleep, vid_ms_until (vptr->vid_present_due, now));
+        }
+    }
+return sleep;
+}
+
+typedef struct {
+    VID_DISPLAY *vptr;
+    uint32_t period_ms;
+    VID_FRAME_CALLBACK callback;
+    void *arg;
+} vid_frame_args_t;
+
+/* The body of vid_set_frame_callback(), on the SDL thread. */
+static void vid_install_frame_callback (void *arg)
+{
+vid_frame_args_t *a = (vid_frame_args_t *)arg;
+VID_DISPLAY *vptr = a->vptr;
+
+vptr->vid_frame_cb = a->callback;
+vptr->vid_frame_arg = a->arg;
+if (a->callback != NULL)
+    vid_clock_start (&vptr->vid_frame_clock, a->period_ms, SDL_GetTicks ());
+}
+
+t_stat vid_set_frame_callback (VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg)
+{
+vid_frame_args_t a = {vptr, period_ms, callback, arg};
+vid_request_t req;
+
+if ((callback != NULL) && (period_ms == 0))
+    return SCPE_ARG;
+if (!SDL_AtomicGet (&vid_loop_running)) {              /* no SDL thread: nothing runs it */
+    vid_install_frame_callback (&a);
+    return SCPE_OK;
+    }
+memset (&req, 0, sizeof (req));
+req.call = vid_install_frame_callback;
+req.call_arg = &a;
+return vid_request (EVENT_CALL, &req);
+}
+
 /* --- Process entry point ---------------------------------------------- */
 
 #define VID_SIM_STACK_SIZE  (8u * 1024u * 1024u)        /* simulator thread stack */
@@ -2644,16 +2737,20 @@ if (thread == NULL) {
     return sim_main (argc, argv);
     }
 
-vid_beep_setup (400, 660);
 for (;;) {
-    if (SDL_WaitEvent (&event) == 1) {
-        if (!vid_dispatch_event (&event))
-            break;
+    int sleep = vid_service_windows ();
+
+    if (sleep < 0) {                                    /* nothing due: wait for an event */
+        if (SDL_WaitEvent (&event) != 1) {
+            sim_printf ("vid_main() - SDL_WaitEvent error: %s\n", SDL_GetError ());
+            sim_os_ms_sleep (10);
+            continue;
+            }
         }
-    else {
-        sim_printf ("vid_main() - SDL_WaitEvent error: %s\n", SDL_GetError ());
-        sim_os_ms_sleep (10);
-        }
+    else if (SDL_WaitEventTimeout (&event, sleep) != 1)
+        continue;                                       /* timed out: something is due */
+    if (!vid_dispatch_event (&event))
+        break;
     }
 SDL_AtomicSet (&vid_loop_running, 0);
 SDL_WaitThread (thread, &status);
@@ -2696,6 +2793,33 @@ return (entry != NULL) ? entry->name : NULL;
 int sim_video_test_event_count (void)
 {
 return EVENT_COUNT;
+}
+
+static bool vid_copy_frame (VID_DISPLAY *vptr, void *pixels, int pitch);
+
+bool sim_video_test_read_frame (VID_DISPLAY *vptr, uint32_t *pixels)
+{
+return vid_copy_frame (vptr, pixels, vptr->vid_width * (int)sizeof (*pixels));
+}
+
+typedef struct {
+    VID_DISPLAY *vptr;
+    unsigned presents;
+} vid_presents_args_t;
+
+static void vid_count_presents (void *arg)
+{
+vid_presents_args_t *a = (vid_presents_args_t *)arg;
+
+a->presents = a->vptr->vid_presents;
+}
+
+unsigned sim_video_test_presents (VID_DISPLAY *vptr)
+{
+vid_presents_args_t a = {vptr, 0};
+
+sim_video_test_call (vid_count_presents, &a);
+return a.presents;
 }
 
 const char *vid_version(void)
@@ -3009,19 +3133,40 @@ req.desc = desc;
 return vid_request (EVENT_SHOW, &req);
 }
 
-/* Read vptr's frame, at its native size, as ARGB8888 pixels. The frame
-   is drawn into a frame-sized render target and read from there: the
-   window's backbuffer is scaled whenever the window is, and GPU
-   renderers leave it undefined after a present. Without render target
-   support, falls back to reading the backbuffer. Returns 0 on success
-   or a negative SDL error code. */
-static int vid_read_frame (VID_DISPLAY *vptr, void *pixels, int pitch)
+/* Copy vptr's frame buffer, as ARGB8888 rows pitch bytes apart, to
+   pixels: what screenshots capture.  Returns false if the window has no
+   frame buffer. */
+static bool vid_copy_frame (VID_DISPLAY *vptr, void *pixels, int pitch)
+{
+    size_t row = (size_t)vptr->vid_width * sizeof (*vptr->vid_pixels);
+    bool ok = false;
+    int y;
+
+    if (vptr->vid_draw_mutex == NULL)
+        return false;
+    SDL_LockMutex (vptr->vid_draw_mutex);
+    if (vptr->vid_pixels != NULL) {
+        for (y = 0; y < vptr->vid_height; y++)
+            memcpy ((uint8_t *)pixels + (size_t)y * pitch, vptr->vid_pixels + (size_t)y * vptr->vid_width, row);
+        ok = true;
+        }
+    SDL_UnlockMutex (vptr->vid_draw_mutex);
+    return ok;
+}
+
+/* Read vptr's texture back from the GPU, at its native size, as ARGB8888
+   pixels: proves for tests that presents upload the frame intact.  The
+   texture is drawn into a frame-sized render target and read from there,
+   since the backbuffer is scaled with the window and GPU renderers leave
+   it undefined after a present; without render targets, reads the
+   backbuffer.  Returns 0 on success or a negative SDL error code. */
+static int vid_read_texture (VID_DISPLAY *vptr, void *pixels, int pitch)
 {
     SDL_Renderer *r = vptr->vid_renderer;
-    SDL_Texture *target = vptr->vid_canvas;
+    SDL_Texture *target = NULL;
     int stat;
 
-    if (target == NULL && SDL_RenderTargetSupported (r)) {
+    if (SDL_RenderTargetSupported (r)) {
         target = SDL_CreateTexture (r, SDL_PIXELFORMAT_ARGB8888,
                                     SDL_TEXTUREACCESS_TARGET,
                                     vptr->vid_width, vptr->vid_height);
@@ -3031,14 +3176,11 @@ static int vid_read_frame (VID_DISPLAY *vptr, void *pixels, int pitch)
             SDL_RenderCopy (r, vptr->vid_texture, NULL, NULL);
             }
         }
-    else if (target != NULL)
-        SDL_SetRenderTarget (r, target);
     stat = SDL_RenderReadPixels (r, NULL, SDL_PIXELFORMAT_ARGB8888, pixels,
                                  pitch);
     if (target != NULL) {
         SDL_SetRenderTarget (r, NULL);
-        if (target != vptr->vid_canvas)
-            SDL_DestroyTexture (target);
+        SDL_DestroyTexture (target);
         }
     return stat;
 }
@@ -3069,9 +3211,9 @@ if (!fullname)
         free(fullname);
         return SCPE_MEM;
         }
-    if (vid_read_frame (vptr, sshot->pixels, sshot->pitch) != 0) {
+    if (!vid_copy_frame (vptr, sshot->pixels, sshot->pitch)) {
         SDL_FreeSurface(sshot);
-        sim_printf ("Error creating screenshot: %s\n", SDL_GetError());
+        sim_printf ("Error creating screenshot: the window has no frame\n");
         free(fullname);
         return SCPE_ARG | SCPE_NOMESSAGE;
         }
@@ -3222,49 +3364,28 @@ static t_stat vid_probe_window (uint32_t width, uint32_t height, int flags,
     probe->center_x = x;
     probe->center_y = y;
 
-    /* Draw a pattern, show it scaled, then read the frame back. */
+    /* Draw a pattern in two halves, as a simulator would, present it
+       scaled, then read back both the frame buffer and the texture. */
     frame = (uint32_t *)malloc (count * sizeof (*frame));
     readback = (uint32_t *)calloc (count, sizeof (*readback));
     if (frame != NULL && readback != NULL) {
+        int32_t half = (int32_t)height / 2;
+        int pitch = (int)(width * sizeof (*readback));
+
         for (y = 0; y < (int32_t)height; y++)
             for (x = 0; x < (int32_t)width; x++)
                 frame[(size_t)y * width + x] = probe_pixel (x, y);
-        if (vptr->vid_blending) {
-            /* Draw in two halves, as a simulator would, through the
-               draw-region handler that owns (and frees) the copies. */
-            int32_t half = (int32_t)height / 2;
-            for (y = 0; y < (int32_t)height; y += half) {
-                int32_t rows = (y == 0) ? half : (int32_t)height - half;
-                SDL_UserEvent ev;
-                SDL_Rect *dst = (SDL_Rect *)malloc (sizeof (*dst));
-                uint32_t *part = (uint32_t *)malloc ((size_t)rows * width *
-                                                     sizeof (*part));
-                if (dst == NULL || part == NULL) {
-                    free (dst);
-                    free (part);
-                    break;
-                    }
-                dst->x = 0;
-                dst->y = y;
-                dst->w = (int)width;
-                dst->h = rows;
-                memcpy (part, &frame[(size_t)y * width],
-                        (size_t)rows * width * sizeof (*part));
-                memset (&ev, 0, sizeof (ev));
-                ev.data1 = dst;
-                ev.data2 = part;
-                vid_draw_region (vptr, &ev);
-                }
-            probe->has_canvas = vptr->vid_canvas != NULL;
-            }
-        else
-            SDL_UpdateTexture (vptr->vid_texture, NULL, frame,
-                               (int)(width * sizeof (*frame)));
+        /* Present between the halves, so the second upload is a partial
+           one: only the dirty bottom half, read at the frame's pitch. */
+        vid_draw_window (vptr, 0, 0, (int32_t)width, half, frame);
         vid_update (vptr);
-        probe->frame_read =
-            vid_read_frame (vptr, readback,
-                            (int)(width * sizeof (*readback))) == 0 &&
-            memcmp (frame, readback, count * sizeof (*frame)) == 0;
+        vid_draw_window (vptr, 0, half, (int32_t)width, (int32_t)height - half, &frame[(size_t)half * width]);
+        vid_update (vptr);
+        probe->frame_read = vid_copy_frame (vptr, readback, pitch) &&
+                            memcmp (frame, readback, count * sizeof (*frame)) == 0;
+        memset (readback, 0, count * sizeof (*readback));
+        probe->texture_read = (vid_read_texture (vptr, readback, pitch) == 0) &&
+                              memcmp (frame, readback, count * sizeof (*frame)) == 0;
         }
     free (frame);
     free (readback);
@@ -3316,81 +3437,178 @@ req.filename = filename;
 return vid_request (EVENT_SCREENSHOT, &req);
 }
 
-#include <SDL_audio.h>
-#include <math.h>
+/*
+    The beep.  The audio device opens on the first beep, on the SDL thread.
+    Its callback, on SDL's audio thread, takes every buffer of samples from
+    the vid_beep_t state machine (simvideo/video_beep.c); the SDL thread
+    requests beeps with the device locked, and pauses the device again once
+    the state machine is idle, so a silent simulator keeps no audio stream
+    running.
+ */
 
-const int AMPLITUDE = 20000;
-const int SAMPLE_FREQUENCY = 11025;
-static int16_t *vid_beep_data;
-static int vid_beep_offset;
-static int vid_beep_duration;
-static int vid_beep_samples;
+#define VID_BEEP_RATE        11025                      /* samples per second */
+#define VID_BEEP_TONE_HZ     330
+#define VID_BEEP_AMPLITUDE   20000
+#define VID_BEEP_GAP_MS      75                         /* silence between beeps */
+#define VID_BEEP_MAX_PENDING 8                          /* queued beeps beyond this drop */
+#define VID_BEEP_POLL_MS     50                         /* check for the end this often */
 
-static void vid_audio_callback(void *ctx, Uint8 *stream, int length)
+static SDL_atomic_t vid_beep_ms = {BEEP_LONG};          /* requested duration */
+static SDL_AudioDeviceID vid_beep_device;               /* 0 until opened */
+static bool vid_beep_unavailable;                       /* opening failed: don't retry */
+static bool vid_beep_audio_inited;                      /* SDL audio subsystem is up */
+static bool vid_beep_running;                           /* device unpaused */
+static vid_beep_t vid_beep_machine;                     /* guarded by the device lock */
+static int16_t *vid_beep_tone;
+static int vid_beep_tone_ms;                            /* vid_beep_tone's duration */
+
+static void vid_audio_callback (void *ctx, Uint8 *stream, int length)
 {
-/* Generic audio callback signature.
-   This implementation does not use every parameter. */
 (void)ctx;
-
-int i, sum, remnant = ((vid_beep_samples - vid_beep_offset) * sizeof (*vid_beep_data));
-
-if (length > remnant) {
-    memset (stream + remnant, 0, length - remnant);
-    length = remnant;
-    if (remnant == 0) {
-        SDL_PauseAudio(1);
-        return;
-        }
-    }
-memcpy (stream, &vid_beep_data[vid_beep_offset], length);
-for (i=sum=0; i<length; i++)
-    sum += stream[i];
-vid_beep_offset += length / sizeof(*vid_beep_data);
+vid_beep_fill (&vid_beep_machine, (int16_t *)stream, (size_t)length / sizeof (int16_t));
 }
 
-static void vid_beep_setup (int duration_ms, int tone_frequency)
+/* Make the tone for the requested duration, if it changed and nothing is
+   playing.  Called with the device locked (or not yet open). */
+static void vid_beep_make (void)
 {
-if (!vid_beep_data) {
-    int i;
-    SDL_AudioSpec desiredSpec;
+int ms = SDL_AtomicGet (&vid_beep_ms);
+size_t n = vid_beep_samples (ms, VID_BEEP_RATE);
+int16_t *tone;
 
-    SDL_InitSubSystem (SDL_INIT_AUDIO);
-    memset (&desiredSpec, 0, sizeof(desiredSpec));
-    desiredSpec.freq = SAMPLE_FREQUENCY;
-    desiredSpec.format = AUDIO_S16SYS;
-    desiredSpec.channels = 1;
-    desiredSpec.samples = 2048;
-    desiredSpec.callback = vid_audio_callback;
+if ((vid_beep_tone != NULL) && ((ms == vid_beep_tone_ms) || !vid_beep_is_idle (&vid_beep_machine)))
+    return;
+tone = (int16_t *)malloc ((n > 0 ? n : 1) * sizeof (*tone));
+if (tone == NULL)
+    return;                                             /* keep the old tone */
+vid_beep_make_tone (tone, n, VID_BEEP_TONE_HZ, VID_BEEP_RATE, VID_BEEP_AMPLITUDE);
+free (vid_beep_tone);
+vid_beep_tone = tone;
+vid_beep_tone_ms = ms;
+vid_beep_init (&vid_beep_machine, tone, n, vid_beep_samples (VID_BEEP_GAP_MS, VID_BEEP_RATE), VID_BEEP_MAX_PENDING);
+}
 
-    SDL_OpenAudio(&desiredSpec, NULL);
+/* Open the audio device, once.  Returns false if there is no audio. */
+static bool vid_beep_open (void)
+{
+SDL_AudioSpec want;
 
-    vid_beep_samples = (int)((SAMPLE_FREQUENCY * duration_ms) / 1000.0);
-    vid_beep_duration = duration_ms;
-    vid_beep_data = (int16_t *)malloc (sizeof(*vid_beep_data) * vid_beep_samples);
-    for (i=0; i<vid_beep_samples; i++)
-        vid_beep_data[i] = (int16_t)(AMPLITUDE * sin(((double)(i * M_PI * tone_frequency)) / SAMPLE_FREQUENCY));
+if (vid_beep_device != 0)
+    return true;
+if (vid_beep_unavailable)
+    return false;
+vid_beep_make ();
+if (vid_beep_tone == NULL) {
+    vid_beep_unavailable = true;
+    return false;
     }
+if (!vid_beep_audio_inited) {
+    if (SDL_InitSubSystem (SDL_INIT_AUDIO) != 0) {
+        sim_debug (SIM_VID_DBG_VIDEO, vid_first.vid_dev, "Beep: no audio: %s\n", SDL_GetError ());
+        vid_beep_unavailable = true;
+        return false;
+        }
+    vid_beep_audio_inited = true;
+    }
+memset (&want, 0, sizeof (want));
+want.freq = VID_BEEP_RATE;
+want.format = AUDIO_S16SYS;
+want.channels = 1;
+want.samples = 512;                                     /* ~46 ms: beeps start promptly */
+want.callback = vid_audio_callback;
+vid_beep_device = SDL_OpenAudioDevice (NULL, 0, &want, NULL, 0);
+if (vid_beep_device == 0) {
+    sim_debug (SIM_VID_DBG_VIDEO, vid_first.vid_dev, "Beep: can't open audio: %s\n", SDL_GetError ());
+    vid_beep_unavailable = true;
+    return false;
+    }
+return true;
+}
+
+/* Sound one beep, after any that are playing.  Never waits for it. */
+static void vid_beep_start (void)
+{
+bool start;
+
+if (!vid_beep_open ())
+    return;
+SDL_LockAudioDevice (vid_beep_device);
+vid_beep_make ();                                       /* a new duration, if idle */
+start = vid_beep_request (&vid_beep_machine);
+SDL_UnlockAudioDevice (vid_beep_device);
+if (start || !vid_beep_running) {
+    SDL_PauseAudioDevice (vid_beep_device, 0);
+    vid_beep_running = true;
+    }
+}
+
+/* Pause the audio device once the beeps have played out.  Returns how
+   long the loop may sleep before checking again, or -1 if audio is not
+   running. */
+static int vid_beep_service (void)
+{
+bool idle;
+
+if (!vid_beep_running)
+    return -1;
+SDL_LockAudioDevice (vid_beep_device);
+idle = vid_beep_is_idle (&vid_beep_machine);
+SDL_UnlockAudioDevice (vid_beep_device);
+if (!idle)
+    return VID_BEEP_POLL_MS;
+SDL_PauseAudioDevice (vid_beep_device, 1);
+vid_beep_running = false;
+return -1;
 }
 
 static void vid_beep_cleanup (void)
 {
-SDL_CloseAudio();
-free (vid_beep_data);
-vid_beep_data = NULL;
-SDL_QuitSubSystem (SDL_INIT_AUDIO);
-}
-
-static void vid_beep_event (void)
-{
-vid_beep_offset = 0;                /* reset to beginning of sample set */
-SDL_PauseAudio (0);                 /* Play sound */
+if (vid_beep_device != 0)
+    SDL_CloseAudioDevice (vid_beep_device);
+vid_beep_device = 0;
+vid_beep_running = false;
+free (vid_beep_tone);
+vid_beep_tone = NULL;
+vid_beep_tone_ms = 0;
+vid_beep_init (&vid_beep_machine, NULL, 0, 0, 0);
+if (vid_beep_audio_inited)
+    SDL_QuitSubSystem (SDL_INIT_AUDIO);
+vid_beep_audio_inited = false;
+vid_beep_unavailable = false;
 }
 
 void vid_beep (void)
 {
 if (!vid_post (NULL, EVENT_BEEP, NULL, NULL))
-    vid_beep_event ();                                  /* no SDL thread: beep here */
-SDL_Delay (vid_beep_duration + 100);/* Wait for sound to finish */
+    vid_beep_start ();                                  /* no SDL thread: beep here */
+}
+
+void vid_set_beep_duration (VID_BEEP_DURATION duration)
+{
+SDL_AtomicSet (&vid_beep_ms, (int)duration);
+}
+
+/* Test seams: the beep's state, through the device lock. */
+bool sim_video_test_beep_idle (void)
+{
+bool idle;
+
+if (vid_beep_device == 0)
+    return vid_beep_is_idle (&vid_beep_machine);
+SDL_LockAudioDevice (vid_beep_device);
+idle = vid_beep_is_idle (&vid_beep_machine);
+SDL_UnlockAudioDevice (vid_beep_device);
+return idle;
+}
+
+bool sim_video_test_beep_has_audio (void)
+{
+return vid_beep_device != 0;
+}
+
+size_t sim_video_test_beep_tone_samples (void)
+{
+return (vid_beep_tone != NULL) ? vid_beep_machine.tone_len : 0;
 }
 
 #else /* !(defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)) */
@@ -3499,6 +3717,23 @@ return;
 void vid_beep (void)
 {
 return;
+}
+
+void vid_set_beep_duration (VID_BEEP_DURATION duration)
+{
+(void) duration;
+}
+
+t_stat vid_set_frame_callback (VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg)
+{
+/* Generic video API signature.
+   This implementation does not use every parameter. */
+(void) vptr;
+(void) period_ms;
+(void) callback;
+(void) arg;
+
+return SCPE_NOFNC;
 }
 
 const char *vid_version (void)

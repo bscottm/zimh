@@ -335,6 +335,7 @@ static void test_window_that_fits_keeps_native_size(void **state)
     assert_int_equal(probe.center_x, 320);
     assert_int_equal(probe.center_y, 240);
     assert_true(probe.frame_read);
+    assert_true(probe.texture_read);
 }
 
 static void test_tall_window_shrinks_to_fit_display(void **state)
@@ -355,6 +356,7 @@ static void test_tall_window_shrinks_to_fit_display(void **state)
     assert_int_equal(probe.center_y, 512);
     /* Screenshots still capture the whole frame at native size. */
     assert_true(probe.frame_read);
+    assert_true(probe.texture_read);
 }
 
 static void test_wide_frame_shrinks_with_its_aspect_ratio(void **state)
@@ -373,6 +375,7 @@ static void test_wide_frame_shrinks_with_its_aspect_ratio(void **state)
     assert_int_equal(probe.center_x, 576);
     assert_int_equal(probe.center_y, 512);
     assert_true(probe.frame_read);
+    assert_true(probe.texture_read);
 }
 
 static void test_shrunk_resizable_window_still_fits(void **state)
@@ -392,24 +395,25 @@ static void test_shrunk_resizable_window_still_fits(void **state)
     assert_int_equal(probe.center_x, 1025);
     assert_int_equal(probe.center_y, 385);
     assert_true(probe.frame_read);
+    assert_true(probe.texture_read);
 }
 
-static void test_blended_frame_accumulates_in_render_target(void **state)
+static void test_blended_window_draws_and_uploads(void **state)
 {
     sim_video_fit_probe probe;
 
     (void)state;
 
-    /* The PDP-10 color scope blends regions into the frame. GPU renderers
-       discard the backbuffer on present, so the blended frame must live
-       in a render target; drawn in two halves, it must read back whole,
-       even with the window shrunk. */
+    /* The PDP-10 color scope blends regions into the frame. Blending is
+       done in the frame buffer, so GPU renderers discarding the
+       backbuffer on present cannot lose it; drawn in two halves, the
+       frame must read back whole, even with the window shrunk. */
     assert_int_equal(sim_video_test_probe_window(1024, 1024, 0,
                                                  SIM_ALPHA_BLEND, &probe),
                      SCPE_OK);
-    assert_true(probe.has_canvas);
     assert_int_equal(probe.window_h, 768);
     assert_true(probe.frame_read);
+    assert_true(probe.texture_read);
 }
 
 static void test_bad_alpha_mode_is_rejected(void **state)
@@ -892,6 +896,275 @@ static void test_screenshot_captures_what_was_drawn(void **state)
     SDL_FreeSurface(shot);
 }
 
+/* --- Frame buffer and frame loop (stage 3) ---------------------------- */
+
+#define BLACK 0xff000000u
+
+/* Wait up to ms milliseconds for pred(arg); returns its last answer. */
+static bool wait_for(bool (*pred)(void *), void *arg, int ms)
+{
+    Uint32 start = SDL_GetTicks();
+
+    while (!pred(arg)) {
+        if ((int)(SDL_GetTicks() - start) > ms)
+            return false;
+        SDL_Delay(5);
+    }
+    return true;
+}
+
+static bool presented(void *arg)
+{
+    return sim_video_test_presents((VID_DISPLAY *)arg) > 0;
+}
+
+static void test_draw_shows_on_refresh_only(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t px = 0xff123456u, frame[8 * 8];
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "w", 8, 8, 0), SCPE_OK);
+    vid_draw_window(w, 3, 4, 1, 1, &px);
+    /* Drawn, but not refreshed: nothing is presented. */
+    SDL_Delay(50);
+    assert_int_equal(sim_video_test_presents(w), 0);
+    assert_true(sim_video_test_read_frame(w, frame));
+    assert_int_equal(frame[4 * 8 + 3], px);
+    assert_int_equal(frame[0], BLACK);
+
+    vid_refresh_window(w);
+    assert_true(wait_for(presented, w, 2000));
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_refresh_storm_is_paced(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t px = 0xffffffffu;
+    Uint32 start, elapsed;
+    unsigned presents;
+    int i;
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "w", 8, 8, 0), SCPE_OK);
+    /* Refresh as fast as possible for 200 ms. */
+    start = SDL_GetTicks();
+    for (i = 0; SDL_GetTicks() - start < 200; i++) {
+        vid_draw_window(w, i % 8, 0, 1, 1, &px);
+        vid_refresh_window(w);
+    }
+    SDL_Delay(50);
+    presents = sim_video_test_presents(w);
+    elapsed = SDL_GetTicks() - start;
+    /* At most one present per 16 ms frame, plus the first. */
+    assert_true(presents >= 1);
+    assert_true(presents <= elapsed / 16 + 2);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_draws_are_clipped_to_the_frame(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t a[4 * 4], b[4 * 4], frame[8 * 8];
+    int x, y;
+
+    (void)state;
+    for (x = 0; x < 16; x++) {
+        a[x] = 0xffaa0000u + (uint32_t)x; /* which source pixel landed */
+        b[x] = 0xff00bb00u + (uint32_t)x;
+    }
+    assert_int_equal(vid_open_window(&w, NULL, "w", 8, 8, 0), SCPE_OK);
+    vid_draw_window(w, -2, -2, 4, 4, a);    /* top-left overhang */
+    vid_draw_window(w, 6, 6, 4, 4, b);      /* bottom-right overhang */
+    vid_draw_window(w, 100, 100, 4, 4, a);  /* entirely outside */
+    vid_draw_window(w, 0, 0, 0, 4, a);      /* empty */
+    assert_true(sim_video_test_read_frame(w, frame));
+    for (y = 0; y < 8; y++)
+        for (x = 0; x < 8; x++) {
+            uint32_t want = BLACK;
+
+            if (x < 2 && y < 2)
+                want = a[(y + 2) * 4 + (x + 2)];
+            else if (x >= 6 && y >= 6)
+                want = b[(y - 6) * 4 + (x - 6)];
+            assert_int_equal(frame[y * 8 + x], want);
+        }
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_blending_accumulates_in_the_frame(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t white = vid_map_rgb(255, 255, 255);
+    uint32_t veil, frame[1];
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "w", 1, 1, 0), SCPE_OK);
+    veil = vid_map_rgba_window(w, 0, 0, 0, 128);
+    assert_int_equal(vid_set_alpha_mode(w, SIM_ALPHA_BLEND), SCPE_OK);
+    vid_draw_window(w, 0, 0, 1, 1, &white);
+    vid_draw_window(w, 0, 0, 1, 1, &veil);
+    assert_true(sim_video_test_read_frame(w, frame));
+    assert_int_equal(frame[0], 0xff7f7f7fu); /* 255 * 127/255, twice */
+    vid_draw_window(w, 0, 0, 1, 1, &veil);
+    assert_true(sim_video_test_read_frame(w, frame));
+    assert_int_equal(frame[0], 0xff3f3f3fu);
+
+    /* Without an alpha mode a draw replaces the pixel, alpha and all. */
+    assert_int_equal(vid_set_alpha_mode(w, SIM_ALPHA_NONE), SCPE_OK);
+    vid_draw_window(w, 0, 0, 1, 1, &veil);
+    assert_true(sim_video_test_read_frame(w, frame));
+    assert_int_equal(frame[0], veil);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_colors_map_without_an_open_window(void **state)
+{
+    (void)state;
+    assert_false(vid_is_active());
+    assert_int_equal(vid_map_rgb(1, 2, 3), 0xff010203u);
+    assert_int_equal(vid_map_rgba_window(NULL, 1, 2, 3, 4), 0x04010203u);
+}
+
+typedef struct {
+    SDL_atomic_t calls;
+    SDL_threadID thread;
+    bool close_self;
+} frame_counter;
+
+static void count_frames(VID_DISPLAY *vptr, void *arg)
+{
+    frame_counter *c = (frame_counter *)arg;
+    uint32_t px = 0xff000000u | (uint32_t)SDL_AtomicGet(&c->calls);
+
+    c->thread = SDL_ThreadID();
+    SDL_AtomicIncRef(&c->calls);
+    vid_draw_window(vptr, 0, 0, 1, 1, &px);
+    if (c->close_self)
+        vid_close_window(vptr);
+}
+
+static bool three_frames(void *arg)
+{
+    return SDL_AtomicGet(&((frame_counter *)arg)->calls) >= 3;
+}
+
+static void test_frame_callback_runs_on_its_step_clock(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    frame_counter c;
+    int calls;
+
+    (void)state;
+    memset(&c, 0, sizeof(c));
+    assert_int_equal(vid_open_window(&w, NULL, "w", 4, 4, 0), SCPE_OK);
+    assert_int_equal(vid_set_frame_callback(w, 0, count_frames, &c), SCPE_ARG);
+    assert_int_equal(vid_set_frame_callback(w, 10, count_frames, &c), SCPE_OK);
+    assert_true(wait_for(three_frames, &c, 3000));
+    /* On the SDL thread, and what it drew was presented unasked. */
+    assert_true(c.thread != SDL_ThreadID());
+    assert_true(wait_for(presented, w, 2000));
+
+    assert_int_equal(vid_set_frame_callback(w, 10, NULL, NULL), SCPE_OK);
+    calls = SDL_AtomicGet(&c.calls);
+    SDL_Delay(60);
+    assert_int_equal(SDL_AtomicGet(&c.calls), calls);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_a_callback_may_close_its_window(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    frame_counter c;
+
+    (void)state;
+    memset(&c, 0, sizeof(c));
+    c.close_self = true;
+    assert_int_equal(vid_open_window(&w, NULL, "w", 4, 4, 0), SCPE_OK);
+    assert_int_equal(vid_set_frame_callback(w, 5, count_frames, &c), SCPE_OK);
+    SDL_Delay(100);
+    assert_int_equal(SDL_AtomicGet(&c.calls), 1); /* closed: never again */
+    assert_false(vid_is_active());
+    free(w);
+}
+
+static void test_close_all_closes_every_window(void **state)
+{
+    VID_DISPLAY *a = NULL, *b = NULL;
+
+    (void)state;
+    assert_int_equal(vid_open(NULL, "first", 8, 8, 0), SCPE_OK);
+    assert_int_equal(vid_open_window(&a, NULL, "a", 8, 8, 0), SCPE_OK);
+    assert_int_equal(vid_open_window(&b, NULL, "b", 8, 8, 0), SCPE_OK);
+    assert_int_equal(vid_close_all(), SCPE_OK);
+    assert_false(vid_is_active());
+    free(a);
+    free(b);
+}
+
+static void test_cursor_is_made_on_the_loop(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint8_t data[8] = {0xff, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xff};
+    uint8_t mask[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "w", 8, 8, 0), SCPE_OK);
+    /* The cursor bits are copied: the caller's buffers may go away. */
+    assert_int_equal(vid_set_cursor_window(w, true, 8, 8, data, mask, 0, 0), SCPE_OK);
+    memset(data, 0, sizeof(data));
+    assert_int_equal(sim_video_test_call(record_thread, NULL), SCPE_OK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+/* --- Beep (stage 4) ----------------------------------------------------- */
+
+static bool beep_idle(void *arg)
+{
+    (void)arg;
+    return sim_video_test_beep_idle();
+}
+
+static void test_beep_does_not_wait(void **state)
+{
+    Uint32 start;
+
+    (void)state;
+    vid_set_beep_duration(BEEP_LONG);
+    start = SDL_GetTicks();
+    vid_beep();
+    vid_beep();
+    /* Two 400 ms beeps used to block the simulator for a second. */
+    assert_true(SDL_GetTicks() - start < 200);
+    assert_int_equal(sim_video_test_call(record_thread, NULL), SCPE_OK);
+    if (!sim_video_test_beep_has_audio())
+        skip();
+    assert_int_equal(sim_video_test_beep_tone_samples(), 4410);
+    assert_true(wait_for(beep_idle, NULL, 5000));
+}
+
+static void test_beep_duration_takes_effect_on_the_next_beep(void **state)
+{
+    (void)state;
+    vid_set_beep_duration(BEEP_SHORT);
+    vid_beep();
+    assert_int_equal(sim_video_test_call(record_thread, NULL), SCPE_OK);
+    if (!sim_video_test_beep_has_audio()) {
+        vid_set_beep_duration(BEEP_LONG);
+        skip();
+    }
+    assert_int_equal(sim_video_test_beep_tone_samples(), 992); /* 90 ms */
+    assert_true(wait_for(beep_idle, NULL, 5000));
+    vid_set_beep_duration(BEEP_LONG);
+}
+
 static int run_tests(int argc, char *argv[])
 {
     (void)argc;
@@ -912,6 +1185,17 @@ static int run_tests(int argc, char *argv[])
         cmocka_unit_test(test_show_video_runs_on_the_loop),
         cmocka_unit_test_teardown(test_screenshot_captures_what_was_drawn,
                                   teardown_video_window),
+        cmocka_unit_test_teardown(test_draw_shows_on_refresh_only, teardown_video_window),
+        cmocka_unit_test_teardown(test_refresh_storm_is_paced, teardown_video_window),
+        cmocka_unit_test_teardown(test_draws_are_clipped_to_the_frame, teardown_video_window),
+        cmocka_unit_test_teardown(test_blending_accumulates_in_the_frame, teardown_video_window),
+        cmocka_unit_test(test_colors_map_without_an_open_window),
+        cmocka_unit_test_teardown(test_frame_callback_runs_on_its_step_clock, teardown_video_window),
+        cmocka_unit_test_teardown(test_a_callback_may_close_its_window, teardown_video_window),
+        cmocka_unit_test_teardown(test_close_all_closes_every_window, teardown_video_window),
+        cmocka_unit_test_teardown(test_cursor_is_made_on_the_loop, teardown_video_window),
+        cmocka_unit_test(test_beep_does_not_wait),
+        cmocka_unit_test(test_beep_duration_takes_effect_on_the_next_beep),
         cmocka_unit_test(test_key_name_formats_known_and_unknown_keys),
         cmocka_unit_test(test_window_title_combines_simulator_and_window_title),
         cmocka_unit_test(test_screenshot_name_preserves_current_suffix_rules),
@@ -927,7 +1211,7 @@ static int run_tests(int argc, char *argv[])
         cmocka_unit_test_teardown(test_tall_window_shrinks_to_fit_display, teardown_video_window),
         cmocka_unit_test_teardown(test_wide_frame_shrinks_with_its_aspect_ratio, teardown_video_window),
         cmocka_unit_test_teardown(test_shrunk_resizable_window_still_fits, teardown_video_window),
-        cmocka_unit_test_teardown(test_blended_frame_accumulates_in_render_target, teardown_video_window),
+        cmocka_unit_test_teardown(test_blended_window_draws_and_uploads, teardown_video_window),
         cmocka_unit_test_teardown(test_bad_alpha_mode_is_rejected, teardown_video_window),
         cmocka_unit_test_teardown(test_gamepad_callbacks_register_before_open,
                                   teardown_gamepad_callbacks),

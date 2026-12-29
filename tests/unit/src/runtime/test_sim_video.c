@@ -48,6 +48,8 @@ static void test_no_video_stubs_report_unavailable(void **state)
     vid_refresh();
     vid_refresh_window(NULL);
     vid_beep();
+    vid_set_beep_duration(BEEP_SHORT);
+    assert_int_equal(vid_set_frame_callback(NULL, 10, NULL, NULL), SCPE_NOFNC);
     vid_set_cursor_position(1, 2);
     vid_set_cursor_position_window(NULL, 1, 2);
     vid_set_window_size(NULL, 640, 480);

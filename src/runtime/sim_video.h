@@ -240,6 +240,31 @@ t_stat vid_set_fullscreen_window (VID_DISPLAY *vptr, bool flag);
 void vid_set_cursor_position_window (VID_DISPLAY *vptr, int32_t x, int32_t y);    /* cursor position (set by calling code) */
 t_stat vid_set_alpha_mode (VID_DISPLAY *vptr, int mode);
 
+/*
+ * Frames.  vid_draw_window() writes straight into the window's frame
+ * buffer (clipped to the frame, and blended in software if an alpha mode
+ * is set); vid_refresh_window() asks for the frame to be shown.  The SDL
+ * thread presents a refreshed window at once, or at most once per frame
+ * period (60 per second) however often it is refreshed.
+ *
+ * A frame callback runs on the SDL thread every period_ms milliseconds
+ * (its step clock) while the window is open.  It may draw with
+ * vid_draw_window(); whatever it draws is presented without a refresh.
+ * Pass a NULL callback to remove it.  Returns SCPE_OK, or SCPE_ARG for a
+ * period of 0.
+ */
+typedef void (*VID_FRAME_CALLBACK)(VID_DISPLAY *vptr, void *arg);
+t_stat vid_set_frame_callback (VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg);
+
+/* How long vid_beep() sounds.  vid_beep() never waits for its beep; a
+   beep made while one plays follows it after a short gap. */
+typedef enum vid_beep_duration_enum {
+    BEEP_SHORT  = 90,                                   /* ms */
+    BEEP_MEDIUM = 195,
+    BEEP_LONG   = 400                                   /* the default */
+} VID_BEEP_DURATION;
+void vid_set_beep_duration (VID_BEEP_DURATION duration);
+
 /* A device simulator can optionally set the vid_display_kb_event_process
  * routine pointer to the address of a routine.
  * Simulator code which uses the display library which processes window

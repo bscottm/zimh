@@ -63,15 +63,15 @@ typedef struct {
     int window_w, window_h; /* client size after fitting to the display */
     int percent;            /* client width as a percentage of native */
     int center_x, center_y; /* frame pixel under the window's center */
-    bool frame_read;        /* the frame read back at native size intact */
-    bool has_canvas;        /* blending drew into a render target */
+    bool frame_read;        /* the frame buffer holds the pattern */
+    bool texture_read;      /* so does the texture, read back from the GPU */
 } sim_video_fit_probe;
 
-/* Open a width x height window on the calling thread, which must have
-   initialized the SDL video subsystem, set its alpha mode (SIM_ALPHA_*),
-   draw a test pattern, measure it and close it again. Exercises window
-   fitting, mouse mapping, blended drawing and frame readback without the
-   SDL event loop. Returns SCPE_OK, SCPE_OPENERR if no window could be
+/* Open a width x height window on the SDL thread (or the calling thread
+   when no event loop runs), set its alpha mode (SIM_ALPHA_*), draw a test
+   pattern in two halves, present it, measure it and close it again.
+   Exercises window fitting, mouse mapping, drawing and uploads without
+   the window list. Returns SCPE_OK, SCPE_OPENERR if no window could be
    made, or SCPE_ARG for a bad alpha mode. */
 t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
                                    int flags, int alpha_mode,
@@ -94,6 +94,21 @@ t_stat sim_video_test_call(void (*fn)(void *), void *arg);
    entry; and the number of codes (valid codes are 1 to count - 1). */
 const char *sim_video_test_event_name(int code);
 int sim_video_test_event_count(void);
+
+/* Copy vptr's frame buffer (vid_width x vid_height ARGB8888 pixels) to
+   pixels.  Returns false if the window has no frame buffer. */
+bool sim_video_test_read_frame(VID_DISPLAY *vptr, uint32_t *pixels);
+
+/* How many times the SDL thread has presented vptr for a refresh or a
+   frame callback since it opened (presents for window exposure and
+   resizing are not counted). */
+unsigned sim_video_test_presents(VID_DISPLAY *vptr);
+
+/* The beep's state: idle; whether an audio device opened; and the
+   length, in samples, of the tone it plays. */
+bool sim_video_test_beep_idle(void);
+bool sim_video_test_beep_has_audio(void);
+size_t sim_video_test_beep_tone_samples(void);
 
 /* Exercise controller setup and cleanup without opening a real video window. */
 void sim_video_test_setup_gamepad_controllers(DEVICE *dev);
