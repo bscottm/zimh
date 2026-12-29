@@ -5,6 +5,7 @@ add_unit_test(unit-display
     INCLUDES
         ${PROJECT_SOURCE_DIR}/src/components/display
         ${PROJECT_SOURCE_DIR}/tests/unit/support
+    USES_AIO
 )
 
 add_unit_test(unit-vt11-stack

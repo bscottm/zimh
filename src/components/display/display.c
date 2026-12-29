@@ -38,8 +38,10 @@
  * from the authors.
  */
 
-#include <limits.h>         /* for USHRT_MAX */
 #include <math.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -286,12 +288,8 @@ static struct display displays[] = {
 };
 
 /*
- * Unit time (in microseconds) used to store display point time to
- * live at current aging level.  If this is too small, delay values
- * cannot fit in an unsigned short.  If it is too large all pixels
- * will age at once.  Perhaps a suitable value should be calculated at
- * run time?  When display_init() calculates refresh_interval it
- * sanity checks for both cases.
+ * Unit time (in microseconds) in which the decay step (refresh_interval)
+ * is measured.  display_init() checks that a step is at least one unit.
  */
 #define DELAY_UNIT 250
 
@@ -342,62 +340,65 @@ static struct display displays[] = {
 
 /*
  * Display Device Implementation
- */
-
-/*
- * Each point on the display is represented by a "struct point".  When
- * a point isn't dark (intensity > 0), it is linked into a circular,
- * doubly linked delta queue (a priority queue where "delay"
- * represents the time difference from the previous entry (if any) in
- * the queue.
  *
- * All points are aged refresh_rate times/second, each time moved to the
- * next (logarithmically) lower intensity level.  When display_age() is
- * called, only the entries which have expired are processed.  Calling
- * display_age() often allows spreading out the workload.
+ * All points age together on one step clock, driven by simulated time:
+ * display_age() advances it every refresh_interval DELAY_UNITs, and
+ * each step moves every lit point to the next (logarithmically) lower
+ * intensity in the colors[] table. A stopped simulator freezes the
+ * display.
  *
- * An alternative would be to have intensity levels represent linear
- * decreases in intensity, and have the decay time at each level change.
- * Inverting the decay function for a multi-component phosphor may be
- * tricky, and the two different colors would need different time tables.
- * Furthermore, it would require finding the correct location in the
- * queue when adding a point (currently only need to add points at end)
+ * Two threads share the work. The simulator thread only stamps pixels:
+ * display_point() stores one packed 32-bit stamp per pixel (the step it
+ * was lit on, its level and color) and marks the pixel's 32x32 tile
+ * dirty. The window system's thread runs display_frame() every
+ * FRAME_MS: it picks up dirty tiles, and whenever the step clock has
+ * moved it recomputes every active (partly lit) tile from the stamps
+ * and draws it with ws_draw(). A tile that has gone dark leaves the
+ * active list. Nothing is queued per point, so plotting is a store and
+ * aging costs nothing on the simulator thread.
+ *
+ * Stamps are rounded to the step clock, so a point plotted late in a
+ * step dims at the same moment as one plotted early in it.
  */
 
-/*
- * 12 bytes/entry on 32-bit system when REFRESH_RATE > 15
- * (requires 3MB for 512x512 display).
- */
+/* Pixel stamp layout; 0 is a dark pixel. */
+#define STEP_BITS   24
+#define STEP_MASK   ((1u << STEP_BITS) - 1)
+#define STAMP_LIT   0x80u
+#define STAMP(STEP, LEVEL, COLOR) \
+    (((uint32_t)(STEP) << 8) | STAMP_LIT | ((uint32_t)(LEVEL) << 1) | (uint32_t)(COLOR))
+#define STAMP_STEP(S)   ((S) >> 8)
+#define STAMP_LEVEL(S)  (((S) >> 1) & 0x3f)
+#define STAMP_COLOR(S)  ((S) & 1)
 
-typedef unsigned short delay_t;
-#define DELAY_T_MAX USHRT_MAX
+/* Steps a point stays visible: age a is drawn with colors[..][NTTL-1-a],
+   and colors[..][0] is black. */
+#define LIFETIME (NTTL - 1)
 
-struct point {
-    struct point *next;         /* next entry in queue */
-    struct point *prev;         /* prev entry in queue */
-    delay_t delay;              /* delta T in DELAY_UNITs */
-    uchar_t ttl;                /* zero means off, not linked in */
-    uchar_t level : 7;          /* intensity level */
-    uchar_t color : 1;          /* for VR20 (two colors) */
-};
+#define TILE_SHIFT  5
+#define TILE_SIZE   (1 << TILE_SHIFT)
 
-static struct point *points;    /* allocated array of points */
-static struct point _head;
-#define head (&_head)
+/* How often the window system runs display_frame(). */
+#define FRAME_MS    10
 
-/*
- * time span of all entries in queue
- * should never exceed refresh_interval
- * (should be possible to make this a delay_t)
- */
-static long queue_interval;
+/* Shared between the simulator thread and display_frame(). */
+static _Atomic uint32_t *stamps;        /* per pixel, screen order (top row first) */
+static _Atomic uint8_t *tile_dirty;     /* per tile, set when a stamp changes */
+static _Atomic uint32_t now_step;       /* the step clock */
 
-/* convert X,Y to a "struct point *" */
-#define P(X,Y) (points + (X) + ((Y)*(size_t)xpixels))
+/* Simulator thread only. */
+static int step_elapsed;                /* simulated us into the current step */
+static bool any_lit;                    /* anything plotted since init */
+static uint32_t last_lit_step;          /* the step of the latest plot */
 
-/* convert "struct point *" to X and Y */
-#define X(P) (((P) - points) % xpixels)
-#define Y(P) (((P) - points) / xpixels)
+/* display_frame() only. */
+static int xtiles, ytiles;
+static int *active;                     /* tiles with lit pixels, dense */
+static int nactive;
+static int *active_slot;                /* per tile, its index in active[] or -1 */
+static bool *tile_stale;                /* per tile, dirty since last drawn */
+static uint32_t drawn_step;             /* now_step when tiles were last drawn */
+static uint32_t tile_pixels[TILE_SIZE * TILE_SIZE];
 
 static int initialized = 0;
 static struct DEVICE *device = NULL;  /* Current display device. */
@@ -448,45 +449,135 @@ display_lp_radius(int r)
 }
 
 /*
- * from display_age and display_point
- * since all points age at the same rate,
- * only adds points at end of list.
+ * Steps from stamp_step to now, modulo the 24-bit clock. A stamp made
+ * after the caller read now (display_frame() races the simulator
+ * thread) looks like a huge age; it counts as brand new.
  */
-static void
-queue_point(struct point *p)
+static uint32_t
+step_age(uint32_t now, uint32_t stamp_step)
 {
-    int d;
+    uint32_t age = (now - stamp_step) & STEP_MASK;
 
-    d = refresh_interval - queue_interval;
-    queue_interval += d;
-    /* queue_interval should now be == refresh_interval */
-
-#ifdef PARANOIA
-    if (p->ttl == 0 || p->ttl > MAXTTL)
-    printf("queuing %d,%d level %d!\n", X(p), Y(p), p->level);
-    if (d > DELAY_T_MAX)
-    printf("queuing %d,%d delay %d!\n", X(p), Y(p), d);
-    if (queue_interval > DELAY_T_MAX)
-    printf("queue_interval (%d) > DELAY_T_MAX (%d)\n",
-           (int)queue_interval, DELAY_T_MAX);
-#endif /* PARANOIA defined */
-
-    p->next = head;
-    p->prev = head->prev;
-
-    head->prev->next = p;
-    head->prev = p;
-
-    p->delay = d;
+    return (age > STEP_MASK / 2) ? 0 : age;
 }
 
 /*
- * Return true if the display is blank, i.e. no active points in list.
+ * Return true if the display is blank: nothing plotted has any light
+ * left. Simulator thread.
  */
 int
 display_is_blank(void)
 {
-    return head->next == head;
+    uint32_t now = atomic_load_explicit(&now_step, memory_order_relaxed);
+
+    return !any_lit || step_age(now, last_lit_step) >= LIFETIME;
+}
+
+/* Mark the tile holding screen pixel (x, y) for display_frame(). The
+   release store publishes the stamp written before it. */
+static void
+mark_dirty(int x, int y)
+{
+    int tile = (y >> TILE_SHIFT) * xtiles + (x >> TILE_SHIFT);
+
+    atomic_store_explicit(&tile_dirty[tile], 1, memory_order_release);
+}
+
+/* Add a tile to the active list, if it is not there already. */
+static void
+activate_tile(int tile)
+{
+    if (active_slot[tile] >= 0)
+        return;
+    active_slot[tile] = nactive;
+    active[nactive++] = tile;
+}
+
+/* Remove the tile at active[slot] by moving the last one into its place. */
+static void
+deactivate_slot(int slot)
+{
+    int tile = active[slot];
+    int last = active[--nactive];
+
+    active[slot] = last;
+    active_slot[last] = slot;
+    active_slot[tile] = -1;
+}
+
+/*
+ * Recompute one tile's pixels for step now and draw it. Pixels that
+ * have gone dark have their stamps cleared (unless the simulator thread
+ * has just replaced them), so an idle display's stamps cannot alias
+ * when the step clock wraps. Returns true if anything in it is lit.
+ */
+static bool
+draw_tile(int tile, uint32_t now)
+{
+    int x0 = (tile % xtiles) << TILE_SHIFT;
+    int y0 = (tile / xtiles) << TILE_SHIFT;
+    int w = (xpixels - x0 < TILE_SIZE) ? xpixels - x0 : TILE_SIZE;
+    int h = (ypixels - y0 < TILE_SIZE) ? ypixels - y0 : TILE_SIZE;
+    uint32_t black = colors[0][0][0];
+    bool lit = false;
+    int x, y;
+
+    for (y = 0; y < h; y++) {
+        _Atomic uint32_t *row = stamps + (size_t)(y0 + y) * (size_t)xpixels + x0;
+        uint32_t *out = tile_pixels + y * w;
+
+        for (x = 0; x < w; x++) {
+            uint32_t s = atomic_load_explicit(&row[x], memory_order_relaxed);
+            uint32_t age;
+
+            out[x] = black;
+            if (s == 0)
+                continue;
+            age = step_age(now, STAMP_STEP(s));
+            if (age >= LIFETIME) {
+                atomic_compare_exchange_strong_explicit(&row[x], &s, 0,
+                    memory_order_relaxed, memory_order_relaxed);
+                continue;
+            }
+            out[x] = colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][NTTL - 1 - age];
+            lit = true;
+        }
+    }
+    ws_draw(x0, y0, w, h, tile_pixels);
+    return lit;
+}
+
+/*
+ * The frame callback, on the window system's thread: draw the tiles
+ * that changed, and every active tile if the step clock moved.
+ */
+static void
+display_frame(void *arg)
+{
+    uint32_t now = atomic_load_explicit(&now_step, memory_order_acquire);
+    bool stepped = (now != drawn_step);
+    int ntiles = xtiles * ytiles;
+    int tile, i;
+
+    (void)arg;
+    for (tile = 0; tile < ntiles; tile++) {
+        if (!atomic_load_explicit(&tile_dirty[tile], memory_order_relaxed))
+            continue;
+        atomic_exchange_explicit(&tile_dirty[tile], 0, memory_order_acquire);
+        tile_stale[tile] = true;
+        activate_tile(tile);
+    }
+    drawn_step = now;
+
+    /* Backwards, so that a removal moves an already visited tile. */
+    for (i = nactive - 1; i >= 0; i--) {
+        tile = active[i];
+        if (!stepped && !tile_stale[tile])
+            continue;
+        tile_stale[tile] = false;
+        if (!draw_tile(tile, now))
+            deactivate_slot(i);
+    }
 }
 
 /*
@@ -641,24 +732,19 @@ display_delay(int t, int slowdown)
 } /* display_delay */
 
 /*
- * here periodically from simulator to age pixels.
+ * here periodically from simulator to age pixels: advance the step
+ * clock by t simulated microseconds. Each step also polls the window
+ * system for input. The drawing happens in display_frame().
  *
- * calling often with small values will age a few pixels at a time,
- * and assist with graceful aging of display, and pixel aging.
- *
- * values should be smaller than refresh_interval!
- *
- * returns true if anything on screen changed.
+ * returns true if the clock stepped while something was lit.
  */
 
 int
 display_age(int t,          /* simulated us since last call */
         int slowdown)       /* slowdown to simulated speed */
 {
-    struct point *p;
-    static int elapsed = 0;
-    static int refresh_elapsed = 0; /* in units of DELAY_UNIT bounded by refresh_interval */
-    int changed;
+    int step_us = refresh_interval * DELAY_UNIT;
+    int changed = 0;
 
     if (!initialized && !display_init(DISPLAY_TYPE, PIX_SCALE, NULL))
         return 0;
@@ -666,68 +752,30 @@ display_age(int t,          /* simulated us since last call */
     if (slowdown)
         display_delay(t, slowdown);
 
-    changed = 0;
-
-    elapsed += t;
-    if (elapsed < DELAY_UNIT)
+    step_elapsed += t;
+    if (step_elapsed < step_us)
         return 0;
 
-    t = elapsed / DELAY_UNIT;
-    elapsed %= DELAY_UNIT;
+    do {
+        uint32_t now = atomic_load_explicit(&now_step, memory_order_relaxed);
 
-    ++refresh_elapsed;
-    if (refresh_elapsed >= refresh_interval) {
-        display_sync ();
-        refresh_elapsed = 0;
-        }
+        if (!display_is_blank())
+            changed = 1;
+        atomic_store_explicit(&now_step, (now + 1) & STEP_MASK, memory_order_release);
+        step_elapsed -= step_us;
+    } while (step_elapsed >= step_us);
 
-    while ((p = head->next) != head) {
-        int x, y;
-
-        /* look at oldest entry */
-        if (p->delay > t) {         /* further than our reach? */
-            p->delay -= t;          /* update head */
-            queue_interval -= t;    /* update span */
-            break;                  /* quit */
-            }
-
-        x = X(p);
-        y = Y(p);
-#ifdef PARANOIA
-        if (p->ttl == 0)
-            printf("BUG: age %d,%d ttl zero\n", x, y);
-#endif /* PARANOIA defined */
-
-        /* dequeue point */
-        p->prev->next = p->next;
-        p->next->prev = p->prev;
-
-        t -= p->delay;              /* lessen our reach */
-        queue_interval -= p->delay; /* update queue span */
-
-        ws_display_point(x, y, colors[p->color][p->level][--p->ttl]);
-        changed = 1;
-
-        /* queue it back up, unless we just turned it off! */
-        if (p->ttl > 0)
-            queue_point(p);
-        }
+    ws_poll(0);
     return changed;
 } /* display_age */
 
-/* here from window system */
+/* here from window system: draw every tile again on the next frame */
 void
 display_repaint(void) {
-    struct point *p;
-    int x, y;
-    /*
-     * bottom to top, left to right.
-     */
-    for (p = points, y = 0; y < ypixels; y++)
-        for (x = 0; x < xpixels; p++, x++)
-            if (p->ttl)
-                ws_display_point(x, y, colors[p->color][p->level][p->ttl-1]);
-    ws_sync();
+    int tile;
+
+    for (tile = 0; tile < xtiles * ytiles; tile++)
+        atomic_store_explicit(&tile_dirty[tile], 1, memory_order_release);
 }
 
 /* (0,0) is lower left */
@@ -737,36 +785,23 @@ intensify(int x,            /* 0..xpixels */
       int level,            /* 0..MAXLEVEL */
       int color)            /* for VR20! 0 or 1 */
 {
-    struct point *p;
-    int bleed;
+    uint32_t now, old, stamp;
+    _Atomic uint32_t *sp;
 
     if (x < 0 || x >= xpixels || y < 0 || y >= ypixels)
         return 0;           /* limit to display */
 
-    p = P(x,y);
-    if (p->ttl) {           /* currently lit? */
-#ifdef LOUD
-        printf("%d,%d old level %d ttl %d new %d\r\n",
-               x, y, p->level, p->ttl, level);
-#endif /* LOUD defined */
-
-        /* unlink from delta queue */
-        p->prev->next = p->next;
-
-        if (p->next == head)
-            queue_interval -= p->delay;
-        else
-            p->next->delay += p->delay;
-        p->next->prev = p->prev;
-        }
-
-    bleed = 0;              /* no bleeding for now */
+    y = ypixels - 1 - y;    /* stamps are in screen order */
+    sp = stamps + (size_t)y * (size_t)xpixels + x;
+    now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    old = atomic_load_explicit(sp, memory_order_relaxed);
 
     /* EXP: doesn't work... yet */
     /* if "recently" drawn, same or brighter, same color, make even brighter */
-    if (p->ttl >= MAXTTL*2/3 &&
-        level >= p->level &&
-        p->color == color &&
+    if (old != 0 &&
+        step_age(now, STAMP_STEP(old)) <= MAXTTL - MAXTTL*2/3 &&
+        level >= (int)STAMP_LEVEL(old) &&
+        (int)STAMP_COLOR(old) == color &&
         level < MAXLEVEL)
         level++;
 
@@ -774,15 +809,14 @@ intensify(int x,            /* 0..xpixels */
      * this allows a dim beam to suck light out of
      * a recently drawn bright spot!!
      */
-    if (p->ttl != MAXTTL || p->level != level || p->color != color) {
-        p->ttl = MAXTTL;
-        p->level = level;
-        p->color = color;   /* save color even if monochrome */
-        ws_display_point(x, y, colors[p->color][p->level][p->ttl-1]);
+    stamp = STAMP(now, level, color);   /* save color even if monochrome */
+    any_lit = true;
+    last_lit_step = now;
+    if (stamp != old) {
+        atomic_store_explicit(sp, stamp, memory_order_relaxed);
+        mark_dirty(x, y);
         }
-
-    queue_point(p);         /* put at end of list */
-    return bleed;
+    return 0;               /* no bleeding for now */
 }
 
 int
@@ -960,6 +994,61 @@ find_type(enum display_type type)
     return NULL;
 }
 
+/* Free the stamps and tile tables (any of them may be NULL). */
+static void
+free_tiles(void)
+{
+    free(stamps);
+    free(tile_dirty);
+    free(active);
+    free(active_slot);
+    free(tile_stale);
+    stamps = NULL;
+    tile_dirty = NULL;
+    active = active_slot = NULL;
+    tile_stale = NULL;
+    nactive = 0;
+}
+
+/*
+ * Allocate dark stamps and empty tile tables for xpixels by ypixels,
+ * and restart the step clock. Returns false if out of memory.
+ */
+static bool
+alloc_tiles(void)
+{
+    size_t npixels = (size_t)xpixels * (size_t)ypixels;
+    size_t ntiles;
+    size_t i;
+
+    xtiles = (xpixels + TILE_SIZE - 1) / TILE_SIZE;
+    ytiles = (ypixels + TILE_SIZE - 1) / TILE_SIZE;
+    ntiles = (size_t)xtiles * (size_t)ytiles;
+
+    stamps = calloc(npixels, sizeof(*stamps));
+    tile_dirty = calloc(ntiles, sizeof(*tile_dirty));
+    active = calloc(ntiles, sizeof(*active));
+    active_slot = calloc(ntiles, sizeof(*active_slot));
+    tile_stale = calloc(ntiles, sizeof(*tile_stale));
+    if (!stamps || !tile_dirty || !active || !active_slot || !tile_stale) {
+        free_tiles();
+        return false;
+        }
+    for (i = 0; i < npixels; i++)
+        atomic_init(&stamps[i], 0);
+    for (i = 0; i < ntiles; i++) {
+        atomic_init(&tile_dirty[i], 0);
+        active_slot[i] = -1;
+        }
+    nactive = 0;
+    atomic_store(&now_step, 0);
+    drawn_step = 0;
+    step_elapsed = 0;
+    any_lit = false;
+    last_lit_step = 0;
+    return true;
+}
+
 int
 display_init(enum display_type type, int sf, struct DEVICE *dptr)
 {
@@ -983,11 +1072,6 @@ display_init(enum display_type type, int sf, struct DEVICE *dptr)
         fprintf(stderr, "Unknown display type %d\r\n", (int)type);
         goto failed;
         }
-
-    /* Initialize display list; a close with points still lit must not
-       leave a stale queue span behind for the next session. */
-    head->next = head->prev = head;
-    queue_interval = 0;
 
     display_type = type;
     scale = sf;
@@ -1033,14 +1117,6 @@ display_init(enum display_type type, int sf, struct DEVICE *dptr)
         refresh_interval = 1;
         }
 
-    /* point lifetime in DELAY_UNITs will not fit in p->delay field! */
-    if (refresh_interval > DELAY_T_MAX) {
-        /* increase DELAY_UNIT? */
-        fprintf(stderr, "bad refresh_interval %d > DELAY_T_MAX %d\r\n",
-            refresh_interval, DELAY_T_MAX);
-        goto failed;
-        }
-
     /*
      * before phosphor_init;
      * set up relative brightness of display intensity levels
@@ -1052,9 +1128,7 @@ display_init(enum display_type type, int sf, struct DEVICE *dptr)
     for (i = 0; i < NLEVELS; i++)
         level_scale[i] = ((float)i+1+BOOST)/(NLEVELS+BOOST);
 
-    points = (struct point *)calloc((size_t)xpixels,
-                    ypixels * sizeof(struct point));
-    if (!points)
+    if (!alloc_tiles())
         goto failed;
 
     if (!ws_init(dp->name, xpixels, ypixels, dptr))
@@ -1065,12 +1139,18 @@ display_init(enum display_type type, int sf, struct DEVICE *dptr)
     if (dp->color1)
         phosphor_init(dp->color1->phosphors, dp->color1->nphosphors, 1);
 
+    if (!ws_set_frame_callback(FRAME_MS, display_frame, NULL)) {
+        ws_shutdown();
+        goto failed;
+        }
+
     initialized = 1;
     init_failed = 0;            /* hey, we made it! */
     device = dptr;
     return 1;
 
  failed:
+    free_tiles();
     fprintf(stderr, "Display initialization failed\r\n");
     return 0;
 }
@@ -1084,8 +1164,10 @@ display_close(struct DEVICE *dptr)
     if (device != dptr)
         return;
 
-    free (points);
+    /* Stop display_frame() before freeing what it uses. */
+    ws_set_frame_callback(FRAME_MS, NULL, NULL);
     ws_shutdown();
+    free_tiles();
 
     initialized = 0;
     device = NULL;
@@ -1097,11 +1179,11 @@ display_reset(void)
     /* XXX tear down window? just clear it? */
 }
 
+/* Collect window system input now (display_frame() does the drawing). */
 void
 display_sync(void)
 {
     ws_poll (0);
-    ws_sync ();
 }
 
 void

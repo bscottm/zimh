@@ -70,7 +70,8 @@ int ws_lp_y = -1;
 int (*vid_display_kb_event_process)(SIM_KEY_EVENT *kev) = NULL;
 
 static int xpixels, ypixels;
-static uint32_t *surface = NULL;
+static VID_DISPLAY *window = NULL;      /* the display's window, when open */
+static ws_frame_fn frame_fn;            /* display.c's frame callback */
 typedef struct cursor {
     uint8_t *data;
     uint8_t *mask;
@@ -204,9 +205,9 @@ key_to_ascii (SIM_KEY_EVENT *kev)
 static void
 ws_show_cursor(const CURSOR *cursor)
 {
-    if (cursor)
-        vid_set_cursor (1, cursor->width, cursor->height, cursor->data, cursor->mask,
-                        cursor->hot_x, cursor->hot_y);
+    if (cursor && window)
+        vid_set_cursor_window (window, 1, cursor->width, cursor->height, cursor->data,
+                               cursor->mask, cursor->hot_x, cursor->hot_y);
 }
 
 void
@@ -232,7 +233,8 @@ ws_poll(int maxus)
             if (old_lp_sw && !display_tablet)
                 ws_show_cursor (arrow_cursor);
             }
-        vid_set_cursor_position (mev.x_pos, mev.y_pos);
+        if (window)
+            vid_set_cursor_position_window (window, mev.x_pos, mev.y_pos);
         }
     if (SCPE_OK == vid_poll_kb (&kev)) {
         if ((vid_display_kb_event_process == NULL) ||
@@ -381,26 +383,39 @@ free (cursor->mask);
 free (cursor);
 }
 
+/* Paint the whole window black, one row at a time. */
+static bool
+ws_clear(void)
+{
+    uint32_t *row = (uint32_t *)malloc ((size_t)xpixels * sizeof(*row));
+    uint32_t black = vid_map_rgb (0x00, 0x00, 0x00);
+    int x, y;
+
+    if (!row)
+        return false;
+    for (x = 0; x < xpixels; x++)
+        row[x] = black;
+    for (y = 0; y < ypixels; y++)
+        vid_draw_window (window, 0, y, xpixels, 1, row);
+    free (row);
+    vid_refresh_window (window);
+    return true;
+}
+
 /* called from display layer on first display op */
 bool
 ws_init(const char *name, int xp, int yp, struct DEVICE *dptr)
 {
-    uint32_t black;
-    size_t i, npixels = (size_t)xp * (size_t)yp;
-
-    surface = (uint32_t *)malloc (npixels * sizeof(*surface));
-    if (!surface)
-        return false;
-    if (vid_open (dptr, name, xp, yp, 0) != SCPE_OK) {
-        free (surface);
-        surface = NULL;
+    if (vid_open_window (&window, dptr, name, xp, yp, 0) != SCPE_OK) {
+        window = NULL;
         return false;
         }
     xpixels = xp;
     ypixels = yp;
-    black = vid_map_rgb (0x00, 0x00, 0x00);
-    for (i = 0; i < npixels; i++)
-        surface[i] = black;
+    if (!ws_clear ()) {
+        ws_shutdown ();
+        return false;
+        }
     arrow_cursor = ws_create_cursor (arrow);
     cross_cursor = ws_create_cursor (cross);
     ws_show_cursor (arrow_cursor);
@@ -413,34 +428,54 @@ ws_shutdown(void)
     ws_free_cursor (arrow_cursor);
     ws_free_cursor (cross_cursor);
     arrow_cursor = cross_cursor = NULL;
-    vid_close ();
-    free (surface);
-    surface = NULL;
+    if (window) {
+        vid_close_window (window);      /* synchronous: the window is gone */
+        free (window);
+        window = NULL;
+        }
+    frame_fn = NULL;
     xpixels = ypixels = 0;
+}
+
+/* sim_video's frame callback signature, adapted to display.c's. */
+static void
+ws_frame(VID_DISPLAY *vptr, void *arg)
+{
+    (void)vptr;
+    if (frame_fn)
+        frame_fn (arg);
+}
+
+bool
+ws_set_frame_callback(int period_ms, ws_frame_fn fn, void *arg)
+{
+    t_stat r;
+
+    if (!window)
+        return fn == NULL;
+    if (fn == NULL) {
+        r = vid_set_frame_callback (window, (uint32_t)period_ms, NULL, NULL);
+        frame_fn = NULL;                /* after: the callback has stopped */
+        return r == SCPE_OK;
+        }
+    frame_fn = fn;
+    r = vid_set_frame_callback (window, (uint32_t)period_ms, ws_frame, arg);
+    if (r != SCPE_OK)
+        frame_fn = NULL;
+    return r == SCPE_OK;
+}
+
+void
+ws_draw(int x, int y, int w, int h, const uint32_t *pixels)
+{
+    if (window)
+        vid_draw_window (window, x, y, w, h, (uint32_t *)pixels);
 }
 
 uint32_t
 ws_color_rgb(int r, int g, int b)
 {
     return vid_map_rgb ((r >> 8) & 0xFF, (g >> 8) & 0xFF, (b >> 8) & 0xFF);
-}
-
-void
-ws_display_point(int x, int y, uint32_t pixel)
-{
-    if (x < 0 || x >= xpixels || y < 0 || y >= ypixels)
-        return;
-
-    y = ypixels - 1 - y;                /* invert y, top left origin */
-    surface[(size_t)y * (size_t)xpixels + (size_t)x] = pixel;
-}
-
-void
-ws_sync(void) {
-    if (!surface)                       /* not open (yet) */
-        return;
-    vid_draw (0, 0, xpixels, ypixels, surface);
-    vid_refresh ();
 }
 
 void

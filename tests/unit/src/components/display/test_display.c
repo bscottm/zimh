@@ -1,25 +1,28 @@
-/* test_display.c: characterization tests for the XY display library */
+/* test_display.c: tests for the XY display library */
 // SPDX-FileCopyrightText: 2026 The ZIMH Project
 // SPDX-License-Identifier: MIT
 
 /*
- * These tests pin down the current behavior of display.c (the phosphor
- * decay delta queue, color tables, plotting, light pen, and keyboard
- * switches) through a fake ws_* backend that records every call. They are
- * the oracle for the display rework in projects/VIDEO_MIGRATION.md
- * (stages 3, 5 and 7).
+ * These tests pin down display.c (the color tables, the step clock, the
+ * tiled frame drawing, plotting, light pen, and keyboard switches)
+ * through a fake ws_* backend that records every call and keeps a frame
+ * buffer of what ws_draw() painted. The frame callback that the real
+ * backend runs on the SDL thread is run here by the test, one frame at a
+ * time, except in the threaded stress test.
  *
  * display.c is included directly so the tests can see its file-scope
  * constants and state. Its state is static and persists across tests, so
- * every test that initializes the display drains and closes it in its
- * teardown, and the test that makes initialization fail permanently runs
- * last.
+ * every test that initializes the display closes it in its teardown, and
+ * the tests that make initialization fail permanently run last.
  */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_cmocka.h"
+
+#include "sim_threads.h"
 
 #if defined(__clang__)
 #    pragma clang diagnostic push
@@ -38,17 +41,18 @@
 enum fake_call_kind {
     CALL_INIT,
     CALL_SHUTDOWN,
-    CALL_POINT,
-    CALL_SYNC,
+    CALL_FRAME_FN,
+    CALL_DRAW,
     CALL_POLL,
     CALL_BEEP,
 };
 
 typedef struct {
     enum fake_call_kind kind;
-    int x, y;
-    uint32_t pixel;
-    int poll_maxus;
+    int x, y, w, h; /* CALL_DRAW */
+    int poll_maxus; /* CALL_POLL */
+    int period_ms;  /* CALL_FRAME_FN */
+    bool fn_set;    /* CALL_FRAME_FN */
 } fake_call;
 
 /* A color asked of ws_color_rgb(), remembered so tests can decode the
@@ -60,16 +64,22 @@ typedef struct {
 #define MAX_CALLS 8192
 #define MAX_COLORS 1024
 #define FAKE_PIXEL 0xff000000u
+#define NEVER_DRAWN 0x00badbadu
 
 static struct {
     fake_call calls[MAX_CALLS];
     int ncalls;
+    bool quiet; /* record nothing (the stress test's two threads) */
     fake_color colors[MAX_COLORS];
     int ncolors;
     bool fail_init;
+    bool fail_frame_fn;
     const char *init_name;
     int init_x, init_y;
     struct DEVICE *init_dptr;
+    uint32_t *frame; /* what ws_draw() painted, top row first */
+    ws_frame_fn frame_fn;
+    void *frame_arg;
     unsigned long elapsed_value;
     unsigned long switches1, switches2;
     int set_switches_count;
@@ -81,6 +91,10 @@ int ws_lp_y = -1;
 /* Append one recorded backend call; tests fail loudly on overflow. */
 static fake_call *record_call(enum fake_call_kind kind)
 {
+    static fake_call ignored;
+
+    if (fake.quiet)
+        return &ignored;
     assert_true(fake.ncalls < MAX_CALLS);
     fake_call *call = &fake.calls[fake.ncalls++];
     memset(call, 0, sizeof(*call));
@@ -95,12 +109,20 @@ bool ws_init(const char *name, int xp, int yp, struct DEVICE *dptr)
     fake.init_x = xp;
     fake.init_y = yp;
     fake.init_dptr = dptr;
-    return !fake.fail_init;
+    if (fake.fail_init)
+        return false;
+    fake.frame = malloc((size_t)xp * (size_t)yp * sizeof(*fake.frame));
+    assert_non_null(fake.frame);
+    for (size_t i = 0; i < (size_t)xp * (size_t)yp; i++)
+        fake.frame[i] = NEVER_DRAWN;
+    return true;
 }
 
 void ws_shutdown(void)
 {
     record_call(CALL_SHUTDOWN);
+    free(fake.frame);
+    fake.frame = NULL;
 }
 
 uint32_t ws_color_rgb(int r, int g, int b)
@@ -121,17 +143,32 @@ static const fake_color *rgb_of(uint32_t pixel)
     return &fake.colors[pixel & 0xffffffu];
 }
 
-void ws_display_point(int x, int y, uint32_t pixel)
+bool ws_set_frame_callback(int period_ms, ws_frame_fn fn, void *arg)
 {
-    fake_call *call = record_call(CALL_POINT);
-    call->x = x;
-    call->y = y;
-    call->pixel = pixel;
+    fake_call *call = record_call(CALL_FRAME_FN);
+
+    call->period_ms = period_ms;
+    call->fn_set = (fn != NULL);
+    if (fn != NULL && fake.fail_frame_fn)
+        return false;
+    fake.frame_fn = fn;
+    fake.frame_arg = arg;
+    return true;
 }
 
-void ws_sync(void)
+void ws_draw(int x, int y, int w, int h, const uint32_t *pixels)
 {
-    record_call(CALL_SYNC);
+    fake_call *call = record_call(CALL_DRAW);
+
+    call->x = x;
+    call->y = y;
+    call->w = w;
+    call->h = h;
+    assert_non_null(fake.frame);
+    assert_true(x >= 0 && y >= 0 && w > 0 && h > 0);
+    assert_true(x + w <= fake.init_x && y + h <= fake.init_y);
+    for (int row = 0; row < h; row++)
+        memcpy(&fake.frame[(size_t)(y + row) * fake.init_x + x], &pixels[row * w], w * sizeof(*pixels));
 }
 
 void ws_poll(int maxus)
@@ -178,23 +215,12 @@ static int count_calls(enum fake_call_kind kind)
     return n;
 }
 
-/* Count polls made by the slowdown delay logic. display_sync() also polls,
-   but always immediately followed by ws_sync(); exclude those. */
-static int count_delay_polls(void)
-{
-    int n = 0;
-    for (int i = 0; i < fake.ncalls; i++)
-        if (fake.calls[i].kind == CALL_POLL && !(i + 1 < fake.ncalls && fake.calls[i + 1].kind == CALL_SYNC))
-            n++;
-    return n;
-}
-
-/* Return the only recorded point call; fail unless there is exactly one. */
-static const fake_call *only_point(void)
+/* Return the only recorded draw; fail unless there is exactly one. */
+static const fake_call *only_draw(void)
 {
     const fake_call *found = NULL;
     for (int i = 0; i < fake.ncalls; i++) {
-        if (fake.calls[i].kind == CALL_POINT) {
+        if (fake.calls[i].kind == CALL_DRAW) {
             assert_null(found);
             found = &fake.calls[i];
         }
@@ -202,6 +228,39 @@ static const fake_call *only_point(void)
     assert_non_null(found);
     return found;
 }
+
+/* Run one frame, as the SDL thread would, and count what it drew. */
+static int run_frame(void)
+{
+    clear_calls();
+    assert_non_null(fake.frame_fn);
+    fake.frame_fn(fake.frame_arg);
+    return count_calls(CALL_DRAW);
+}
+
+/* The painted pixel at display (x, y), (0, 0) at the lower left. */
+static uint32_t pixel_at(int x, int y)
+{
+    return fake.frame[(size_t)(fake.init_y - 1 - y) * fake.init_x + x];
+}
+
+/* The stamp of display point (x, y), (0, 0) at the lower left. */
+static uint32_t stamp_at(int x, int y)
+{
+    return atomic_load(&stamps[(size_t)(ypixels - 1 - y) * xpixels + x]);
+}
+
+/* Count the pixels with a stamp. */
+static int count_stamped(void)
+{
+    int n = 0;
+    for (size_t i = 0; i < (size_t)xpixels * ypixels; i++)
+        if (atomic_load(&stamps[i]) != 0)
+            n++;
+    return n;
+}
+
+#define BLACK (colors[0][0][0])
 
 /* --- Fixtures --------------------------------------------------------- */
 
@@ -220,10 +279,19 @@ static struct DEVICE other_device;
 
 static void reset_fake(void)
 {
+    free(fake.frame);
     memset(&fake, 0, sizeof(fake));
     ws_lp_x = -1;
     ws_lp_y = -1;
     spacewar_switches = 0;
+}
+
+/* Close the display and start the fake afresh, then open `type`. */
+static void reopen(enum display_type type, int scale_factor)
+{
+    display_close(device);
+    reset_fake();
+    assert_int_equal(display_init(type, scale_factor, &test_device), 1);
 }
 
 static int setup_vr17(void **state)
@@ -234,21 +302,11 @@ static int setup_vr17(void **state)
     return 0;
 }
 
-/* Age until every point is dark so queue state is clean, then close. */
-static void drain_and_close(struct DEVICE *dptr)
-{
-    /* Long enough for the VR20's 100-unit steps as well as the VR17's. */
-    for (int i = 0; i < 8 * NTTL && !display_is_blank(); i++)
-        display_age(VR17_STEP_US, 0);
-    assert_true(display_is_blank());
-    display_close(dptr);
-}
-
 static int teardown_display(void **state)
 {
     (void)state;
     if (initialized)
-        drain_and_close(device);
+        display_close(device);
     ws_lp_x = -1;
     ws_lp_y = -1;
     return 0;
@@ -268,6 +326,23 @@ static void test_init_reports_geometry_to_backend(void **state)
     assert_int_equal(display_ypoints(), 1024);
     assert_int_equal(display_scale(), RES_FULL);
     assert_true(display_is_blank());
+    assert_int_equal(xtiles, 1024 / TILE_SIZE);
+    assert_int_equal(ytiles, 1024 / TILE_SIZE);
+}
+
+static void test_init_installs_frame_callback(void **state)
+{
+    (void)state;
+
+    /* Installed after the window is open and the color tables are built. */
+    assert_int_equal(fake.calls[0].kind, CALL_INIT);
+    assert_int_equal(fake.calls[fake.ncalls - 1].kind, CALL_FRAME_FN);
+    assert_true(fake.calls[fake.ncalls - 1].fn_set);
+    assert_int_equal(fake.calls[fake.ncalls - 1].period_ms, FRAME_MS);
+    assert_non_null(fake.frame_fn);
+
+    /* Nothing is lit, so a frame draws nothing. */
+    assert_int_equal(run_frame(), 0);
 }
 
 static void test_init_derives_decay_timing_from_half_life(void **state)
@@ -289,12 +364,12 @@ static void test_init_builds_color_table_for_every_age_and_level(void **state)
     /* One black for TTL 0 (point off), then TTL 1..NTTL-1 for each of the
        8 levels. */
     assert_int_equal(fake.ncolors, 1 + (NTTL - 1) * NLEVELS);
-    const fake_color *black = rgb_of(colors[0][0][0]);
+    const fake_color *black = rgb_of(BLACK);
     assert_int_equal(black->r + black->g + black->b, 0);
     for (int level = 0; level < NLEVELS; level++) {
-        assert_int_equal(colors[0][level][0], colors[0][0][0]);
+        assert_int_equal(colors[0][level][0], BLACK);
         for (int ttl = 1; ttl < NTTL; ttl++)
-            assert_int_not_equal(colors[0][level][ttl], colors[0][0][0]);
+            assert_int_not_equal(colors[0][level][ttl], BLACK);
     }
 }
 
@@ -331,9 +406,7 @@ static void test_two_color_display_builds_second_table(void **state)
 {
     (void)state;
 
-    drain_and_close(&test_device);
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR20, RES_FULL, &test_device), 1);
+    reopen(DIS_VR20, RES_FULL);
 
     assert_int_equal(fake.ncolors, 2 * (1 + (NTTL - 1) * NLEVELS));
     const fake_color *red = rgb_of(colors[1][MAXLEVEL][NTTL - 1]);
@@ -343,140 +416,179 @@ static void test_two_color_display_builds_second_table(void **state)
     assert_int_equal(refresh_interval, 100);
 }
 
+/* --- Stamps and the step clock ----------------------------------------- */
+
+static void test_stamp_packs_step_level_and_color(void **state)
+{
+    (void)state;
+
+    uint32_t s = STAMP(0xabcdef, 5, 1);
+    assert_int_equal(STAMP_STEP(s), 0xabcdef);
+    assert_int_equal(STAMP_LEVEL(s), 5);
+    assert_int_equal(STAMP_COLOR(s), 1);
+    /* Even step 0, level 0, color 0 is distinct from a dark pixel. */
+    assert_int_not_equal(STAMP(0, 0, 0), 0);
+    assert_int_equal(STAMP_LEVEL(STAMP(STEP_MASK, MAXLEVEL, 0)), MAXLEVEL);
+}
+
+static void test_step_age_wraps_and_treats_future_stamps_as_new(void **state)
+{
+    (void)state;
+
+    assert_int_equal(step_age(5, 5), 0);
+    assert_int_equal(step_age(5, 3), 2);
+    assert_int_equal(step_age(1, STEP_MASK), 2);
+    assert_int_equal(step_age(0, STEP_MASK - 18), 19);
+    /* Stamped after the frame read the clock: brand new, not ancient. */
+    assert_int_equal(step_age(5, 6), 0);
+    assert_int_equal(step_age(STEP_MASK, 0), 0);
+}
+
+static void test_step_clock_advances_on_simulated_time(void **state)
+{
+    (void)state;
+
+    assert_int_equal(atomic_load(&now_step), 0);
+    display_age(VR17_STEP_US - 1, 0);
+    assert_int_equal(atomic_load(&now_step), 0);
+    display_age(1, 0);
+    assert_int_equal(atomic_load(&now_step), 1);
+    /* One call can pass several steps; the remainder carries over. */
+    display_age(3 * VR17_STEP_US + 7, 0);
+    assert_int_equal(atomic_load(&now_step), 4);
+    display_age(VR17_STEP_US - 7, 0);
+    assert_int_equal(atomic_load(&now_step), 5);
+}
+
+static void test_step_clock_wraps_at_24_bits(void **state)
+{
+    (void)state;
+
+    atomic_store(&now_step, STEP_MASK - 1);
+    drawn_step = STEP_MASK - 1;
+    display_point(3, 4, MAXLEVEL, 0);
+    display_age(3 * VR17_STEP_US, 0);
+    assert_int_equal(atomic_load(&now_step), 1);
+    run_frame();
+    assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][NTTL - 1 - 3]);
+    assert_false(display_is_blank());
+}
+
 /* --- Plotting and decay ------------------------------------------------ */
 
-static void test_point_draws_newest_color_and_lights_display(void **state)
+static void test_point_is_drawn_by_the_next_frame(void **state)
 {
     (void)state;
 
     clear_calls();
     assert_int_equal(display_point(10, 20, 5, 0), 0);
-
-    const fake_call *call = only_point();
-    assert_int_equal(call->x, 10);
-    assert_int_equal(call->y, 20);
-    assert_int_equal(call->pixel, colors[0][5][NTTL - 1]);
     assert_false(display_is_blank());
+    /* Plotting only stamps; it draws nothing itself. */
+    assert_int_equal(fake.ncalls, 0);
+    assert_int_equal(stamp_at(10, 20), STAMP(0, 5, 0));
+
+    /* The frame draws the one tile that holds it: screen row 1003. */
+    assert_int_equal(run_frame(), 1);
+    const fake_call *draw = only_draw();
+    assert_int_equal(draw->x, 0);
+    assert_int_equal(draw->y, 992);
+    assert_int_equal(draw->w, TILE_SIZE);
+    assert_int_equal(draw->h, TILE_SIZE);
+    assert_int_equal(pixel_at(10, 20), colors[0][5][NTTL - 1]);
+    assert_int_equal(pixel_at(11, 20), BLACK);
+    assert_int_equal(pixel_at(10, 21), BLACK);
+
+    /* Nothing changed: the next frame draws nothing. */
+    assert_int_equal(run_frame(), 0);
 }
 
-static void test_point_decays_one_step_per_refresh_interval(void **state)
+static void test_point_decays_one_step_per_step_clock(void **state)
 {
     (void)state;
 
     display_point(3, 4, MAXLEVEL, 0);
 
-    /* Plotting draws colors[ttl - 1] but aging draws colors[--ttl], so the
-       first aging step repaints the plot color and there are NTTL aging
-       draws in all. */
-    for (int ttl = NTTL - 1; ttl >= 0; ttl--) {
-        clear_calls();
-        /* One DELAY_UNIT short of the step: nothing changes. */
+    /* Age a is drawn with colors[NTTL - 1 - a]; each color is shown for
+       exactly one step (the old delta queue showed the newest twice). */
+    for (int age = 0; age < LIFETIME; age++) {
+        assert_int_equal(run_frame(), 1);
+        assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][NTTL - 1 - age]);
+        assert_false(display_is_blank());
+        /* One DELAY_UNIT short of the step: the next frame draws nothing. */
         assert_int_equal(display_age(VR17_STEP_US - DELAY_UNIT, 0), 0);
-        assert_int_equal(count_calls(CALL_POINT), 0);
-        /* Completing the step redraws the point one age older. */
+        assert_int_equal(run_frame(), 0);
         assert_int_equal(display_age(DELAY_UNIT, 0), 1);
-        const fake_call *call = only_point();
-        assert_int_equal(call->x, 3);
-        assert_int_equal(call->y, 4);
-        assert_int_equal(call->pixel, colors[0][MAXLEVEL][ttl]);
     }
-    /* The last step drew TTL 0 (black) and unlinked the point. */
+    /* LIFETIME steps on, the frame paints it black and clears its stamp. */
     assert_true(display_is_blank());
-    clear_calls();
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(pixel_at(3, 4), BLACK);
+    assert_int_equal(stamp_at(3, 4), 0);
+    assert_int_equal(nactive, 0);
+
+    /* The tile has left the active list: later steps draw nothing. */
     assert_int_equal(display_age(VR17_STEP_US, 0), 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
+    assert_int_equal(run_frame(), 0);
 }
 
-static void test_age_below_one_delay_unit_accumulates(void **state)
+static void test_age_below_one_step_accumulates(void **state)
 {
     (void)state;
 
     display_point(1, 1, 3, 0);
-    clear_calls();
-    /* Sub-DELAY_UNIT calls accumulate until they make up a whole unit. */
-    for (int i = 0; i < 4; i++)
-        assert_int_equal(display_age(DELAY_UNIT / 4 - 1, 0), 0);
-    assert_int_equal(display_age(DELAY_UNIT - 4 * (DELAY_UNIT / 4 - 1), 0), 0);
-    /* 1 unit consumed; 24 more units complete the first step. */
-    assert_int_equal(display_age(24 * DELAY_UNIT, 0), 1);
-    assert_int_equal(only_point()->pixel, colors[0][3][NTTL - 1]);
+    run_frame();
+    /* Short calls add up to exactly one step. */
+    for (int i = 0; i < 49; i++)
+        assert_int_equal(display_age(VR17_STEP_US / 50, 0), 0);
+    assert_int_equal(run_frame(), 0);
+    assert_int_equal(display_age(VR17_STEP_US / 50, 0), 1);
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(pixel_at(1, 1), colors[0][3][NTTL - 2]);
 }
 
-static void test_points_expire_in_plot_order(void **state)
+static void test_points_age_together_on_the_step_clock(void **state)
 {
     (void)state;
 
+    /* Stamps are rounded to the step: a point plotted 10 units into a step
+       dims at the same moment as one plotted at its start. */
     display_point(100, 0, 2, 0);
     display_age(10 * DELAY_UNIT, 0);
     display_point(200, 0, 2, 0);
-
-    /* First point ages 15 units later; second point 25 units after its
-       plot, i.e. 10 units after the first. */
-    clear_calls();
+    run_frame();
     display_age(15 * DELAY_UNIT, 0);
-    assert_int_equal(only_point()->x, 100);
-    clear_calls();
-    display_age(9 * DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
-    display_age(DELAY_UNIT, 0);
-    assert_int_equal(only_point()->x, 200);
+    assert_int_equal(run_frame(), 2); /* one tile each */
+    assert_int_equal(pixel_at(100, 0), colors[0][2][NTTL - 2]);
+    assert_int_equal(pixel_at(200, 0), colors[0][2][NTTL - 2]);
 }
 
-static void test_one_age_call_can_expire_several_steps(void **state)
+static void test_one_age_call_can_pass_several_steps(void **state)
 {
     (void)state;
 
     display_point(7, 7, 6, 0);
-    clear_calls();
-    /* Three steps' worth of time in one call ages the point three times. */
-    display_age(3 * VR17_STEP_US, 0);
-    assert_int_equal(count_calls(CALL_POINT), 3);
-    assert_int_equal(fake.calls[fake.ncalls - 1].pixel, colors[0][6][NTTL - 3]);
+    run_frame();
+    assert_int_equal(display_age(3 * VR17_STEP_US, 0), 1);
+    /* The frame shows the latest age; the ages between are skipped. */
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(pixel_at(7, 7), colors[0][6][NTTL - 4]);
 }
 
 static void test_replot_restarts_decay_from_newest_age(void **state)
 {
     (void)state;
 
-    /* Old enough (TTL below 2/3 of MAXTTL) that the re-plot is not
-       brightened; see test_recent_replot_alternates_brightness. */
+    /* Old enough (8 steps) that the re-plot is not brightened; see
+       test_recent_replot_alternates_brightness. */
     display_point(50, 60, 4, 0);
     display_age(8 * VR17_STEP_US, 0);
-    assert_int_equal(P(50, 60)->ttl, MAXTTL - 8);
+    run_frame();
+    assert_int_equal(pixel_at(50, 60), colors[0][4][NTTL - 9]);
 
-    clear_calls();
     display_point(50, 60, 4, 0);
-    assert_int_equal(only_point()->pixel, colors[0][4][NTTL - 1]);
-    assert_int_equal(P(50, 60)->ttl, MAXTTL);
-    assert_int_equal(P(50, 60)->level, 4);
-
-    /* A full step must pass again before the next redraw. */
-    clear_calls();
-    display_age(VR17_STEP_US - DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
-    display_age(DELAY_UNIT, 0);
-    assert_int_equal(only_point()->pixel, colors[0][4][NTTL - 1]);
-}
-
-static void test_replot_of_queue_head_keeps_followers_on_time(void **state)
-{
-    (void)state;
-
-    display_point(1, 0, 1, 0);
-    display_age(10 * DELAY_UNIT, 0);
-    display_point(2, 0, 1, 0);
-    /* Re-plotting the head moves it behind point 2. */
-    display_age(5 * DELAY_UNIT, 0);
-    display_point(1, 0, 1, 0);
-
-    clear_calls();
-    display_age(19 * DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
-    display_age(DELAY_UNIT, 0);
-    assert_int_equal(only_point()->x, 2);
-    clear_calls();
-    display_age(5 * DELAY_UNIT, 0);
-    assert_int_equal(only_point()->x, 1);
+    assert_int_equal(stamp_at(50, 60), STAMP(8, 4, 0));
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(pixel_at(50, 60), colors[0][4][NTTL - 1]);
 }
 
 static void test_recent_replot_alternates_brightness(void **state)
@@ -489,25 +601,36 @@ static void test_recent_replot_alternates_brightness(void **state)
        at the original level. */
     int drawn[4];
     for (int i = 0; i < 4; i++) {
-        clear_calls();
         display_point(9, 9, 3, 0);
-        drawn[i] = P(9, 9)->level;
-        assert_int_equal(only_point()->pixel, colors[0][drawn[i]][NTTL - 1]);
+        drawn[i] = STAMP_LEVEL(stamp_at(9, 9));
+        run_frame();
+        assert_int_equal(pixel_at(9, 9), colors[0][drawn[i]][NTTL - 1]);
     }
     assert_int_equal(drawn[0], 3);
     assert_int_equal(drawn[1], 4);
     assert_int_equal(drawn[2], 3);
     assert_int_equal(drawn[3], 4);
+
+    /* "Recent" is up to 7 steps old (the old TTL >= 2/3 of MAXTTL). */
+    display_point(20, 20, 3, 0);
+    display_age(7 * VR17_STEP_US, 0);
+    display_point(20, 20, 3, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(20, 20)), 4);
+    display_point(30, 30, 3, 0);
+    display_age(8 * VR17_STEP_US, 0);
+    display_point(30, 30, 3, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(30, 30)), 3);
 }
 
-static void test_replot_at_max_level_is_not_redrawn(void **state)
+static void test_identical_replot_draws_nothing(void **state)
 {
     (void)state;
 
     display_point(9, 9, MAXLEVEL, 0);
-    clear_calls();
+    run_frame();
+    /* Same step, level and color: the stamp does not change. */
     display_point(9, 9, MAXLEVEL, 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
+    assert_int_equal(run_frame(), 0);
 }
 
 static void test_dim_replot_overwrites_bright_point(void **state)
@@ -515,92 +638,298 @@ static void test_dim_replot_overwrites_bright_point(void **state)
     (void)state;
 
     display_point(9, 9, MAXLEVEL, 0);
-    clear_calls();
+    run_frame();
     display_point(9, 9, 0, 0);
-    assert_int_equal(only_point()->pixel, colors[0][0][NTTL - 1]);
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(pixel_at(9, 9), colors[0][0][NTTL - 1]);
 }
 
 static void test_points_off_screen_are_ignored(void **state)
 {
     (void)state;
 
-    clear_calls();
     display_point(-1, 0, 3, 0);
     display_point(0, -1, 3, 0);
     display_point(1024, 0, 3, 0);
     display_point(0, 1024, 3, 0);
-    assert_int_equal(fake.ncalls, 0);
+    assert_int_equal(count_stamped(), 0);
+    assert_int_equal(run_frame(), 0);
     assert_true(display_is_blank());
+}
+
+static void test_corners_land_in_the_corner_tiles(void **state)
+{
+    (void)state;
+
+    display_point(0, 0, 3, 0);
+    display_point(1023, 1023, 3, 0);
+    assert_int_equal(run_frame(), 2);
+    assert_int_equal(pixel_at(0, 0), colors[0][3][NTTL - 1]);
+    assert_int_equal(pixel_at(1023, 1023), colors[0][3][NTTL - 1]);
+    /* (0, 0) is the bottom left: the last screen row, first column. */
+    assert_int_equal(fake.frame[1023 * 1024], colors[0][3][NTTL - 1]);
+    assert_int_equal(fake.frame[1023], colors[0][3][NTTL - 1]);
 }
 
 static void test_half_resolution_scales_coordinates(void **state)
 {
     (void)state;
 
-    drain_and_close(&test_device);
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR17, RES_HALF, &test_device), 1);
+    reopen(DIS_VR17, RES_HALF);
     assert_int_equal(fake.init_x, 512);
     assert_int_equal(display_xpoints(), 1024);
 
-    clear_calls();
     display_point(1023, 7, 2, 0);
-    assert_int_equal(only_point()->x, 511);
-    assert_int_equal(only_point()->y, 3);
+    run_frame();
+    assert_int_equal(pixel_at(511, 3), colors[0][2][NTTL - 1]);
+    assert_int_equal(count_stamped(), 1);
 }
 
 static void test_quarter_resolution_divides_coordinates(void **state)
 {
     (void)state;
 
-    drain_and_close(&test_device);
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR17, RES_QUARTER, &test_device), 1);
+    reopen(DIS_VR17, RES_QUARTER);
     assert_int_equal(fake.init_x, 256);
 
-    clear_calls();
     display_point(1023, 7, 2, 0);
-    assert_int_equal(only_point()->x, 255);
-    assert_int_equal(only_point()->y, 1);
+    run_frame();
+    assert_int_equal(pixel_at(255, 1), colors[0][2][NTTL - 1]);
 }
 
 static void test_second_color_uses_second_table(void **state)
 {
     (void)state;
 
-    drain_and_close(&test_device);
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR20, RES_FULL, &test_device), 1);
+    reopen(DIS_VR20, RES_FULL);
 
-    clear_calls();
     display_point(5, 5, 2, 1);
-    assert_int_equal(only_point()->pixel, colors[1][2][NTTL - 1]);
-    clear_calls();
+    run_frame();
+    assert_int_equal(pixel_at(5, 5), colors[1][2][NTTL - 1]);
     display_age(2 * 100 * DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 2);
-    assert_int_equal(fake.calls[fake.ncalls - 1].pixel, colors[1][2][NTTL - 2]);
+    run_frame();
+    assert_int_equal(pixel_at(5, 5), colors[1][2][NTTL - 3]);
 }
 
-static void test_close_with_lit_points_then_reinit_keeps_timing(void **state)
+static void test_close_with_lit_points_then_reinit_starts_fresh(void **state)
 {
     (void)state;
 
-    /* Close while a point is partway through a decay step. */
+    /* Close while a point is lit and partway through a decay step. */
     display_point(1, 1, 3, 0);
-    display_age(10 * DELAY_UNIT, 0);
-    display_close(&test_device);
-
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR17, RES_FULL, &test_device), 1);
+    display_age(VR17_STEP_US + 10 * DELAY_UNIT, 0);
+    reopen(DIS_VR17, RES_FULL);
     assert_true(display_is_blank());
+    assert_int_equal(count_stamped(), 0);
+    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(run_frame(), 0);
 
-    /* A fresh point must take a full refresh interval to age. */
+    /* A fresh point takes a full step to age. */
     display_point(2, 2, 3, 0);
-    clear_calls();
     display_age(VR17_STEP_US - DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 0);
+    run_frame();
+    assert_int_equal(pixel_at(2, 2), colors[0][3][NTTL - 1]);
     display_age(DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_POINT), 1);
+    run_frame();
+    assert_int_equal(pixel_at(2, 2), colors[0][3][NTTL - 2]);
+}
+
+/* --- Tiles --------------------------------------------------------------- */
+
+static void test_only_tiles_with_changes_are_drawn(void **state)
+{
+    (void)state;
+
+    display_point(40, 1023, 3, 0); /* screen (40, 0): tile 1 of row 0 */
+    display_point(700, 0, 3, 0);   /* screen (700, 1023): last tile row */
+    assert_int_equal(run_frame(), 2);
+    assert_int_equal(nactive, 2);
+
+    /* Each draw is the 32x32 tile around a point. */
+    bool saw_first = false, saw_second = false;
+    for (int i = 0; i < fake.ncalls; i++) {
+        const fake_call *c = &fake.calls[i];
+        if (c->x == 32 && c->y == 0)
+            saw_first = true;
+        if (c->x == 672 && c->y == 992)
+            saw_second = true;
+        assert_int_equal(c->w, TILE_SIZE);
+        assert_int_equal(c->h, TILE_SIZE);
+    }
+    assert_true(saw_first);
+    assert_true(saw_second);
+
+    /* A new point in one of them redraws only that one. */
+    display_point(41, 1023, 3, 0);
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(only_draw()->x, 32);
+}
+
+static void test_dark_tiles_leave_the_active_list(void **state)
+{
+    (void)state;
+
+    /* Three tiles lit 5 steps apart go dark 5 steps apart; the swap
+       removal of each must leave the others aging correctly. */
+    display_point(0, 0, 3, 0);
+    run_frame();
+    display_age(5 * VR17_STEP_US, 0);
+    display_point(100, 0, 3, 0);
+    run_frame();
+    display_age(5 * VR17_STEP_US, 0);
+    display_point(200, 0, 3, 0);
+    run_frame();
+    assert_int_equal(nactive, 3);
+
+    display_age(9 * VR17_STEP_US, 0); /* step 19: the first goes dark */
+    assert_int_equal(run_frame(), 3);
+    assert_int_equal(nactive, 2);
+    assert_int_equal(pixel_at(0, 0), BLACK);
+    assert_int_equal(pixel_at(100, 0), colors[0][3][NTTL - 1 - 14]);
+    assert_int_equal(pixel_at(200, 0), colors[0][3][NTTL - 1 - 9]);
+
+    display_age(5 * VR17_STEP_US, 0); /* step 24: the second goes dark */
+    assert_int_equal(run_frame(), 2);
+    assert_int_equal(nactive, 1);
+    assert_int_equal(active[0], 200 / TILE_SIZE + (1023 / TILE_SIZE) * xtiles);
+    assert_int_equal(active_slot[active[0]], 0);
+    assert_int_equal(pixel_at(200, 0), colors[0][3][NTTL - 1 - 14]);
+
+    display_age(5 * VR17_STEP_US, 0); /* step 29: all dark */
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(nactive, 0);
+    assert_int_equal(count_stamped(), 0);
+    for (int tile = 0; tile < xtiles * ytiles; tile++)
+        assert_int_equal(active_slot[tile], -1);
+}
+
+static void test_edge_tiles_are_clipped(void **state)
+{
+    (void)state;
+
+    /* LINC: 512x511, so the bottom tile row is 31 pixels high. */
+    reopen(DIS_LINC, RES_FULL);
+    assert_int_equal(ytiles, 16);
+
+    display_point(511, 0, 3, 0); /* screen (511, 510) */
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(only_draw()->x, 480);
+    assert_int_equal(only_draw()->y, 480);
+    assert_int_equal(only_draw()->h, 31);
+    assert_int_equal(pixel_at(511, 0), colors[0][3][NTTL - 1]);
+
+    display_point(0, 510, 3, 0); /* screen (0, 0) */
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(only_draw()->y, 0);
+    assert_int_equal(only_draw()->h, TILE_SIZE);
+}
+
+static void test_stopped_simulator_freezes_the_display(void **state)
+{
+    (void)state;
+
+    display_point(5, 5, 4, 0);
+    display_age(3 * VR17_STEP_US, 0);
+    run_frame();
+    /* No simulated time passes: frames redraw nothing, nothing fades. */
+    for (int i = 0; i < 10; i++)
+        assert_int_equal(run_frame(), 0);
+    assert_int_equal(pixel_at(5, 5), colors[0][4][NTTL - 4]);
+}
+
+static void test_repaint_redraws_every_tile(void **state)
+{
+    (void)state;
+
+    display_point(5, 2, 1, 0);
+    run_frame();
+    display_repaint();
+    /* Every tile is drawn; the dark ones are dropped again at once. */
+    assert_int_equal(run_frame(), xtiles * ytiles);
+    assert_int_equal(nactive, 1);
+    assert_int_equal(pixel_at(5, 2), colors[0][1][NTTL - 1]);
+    assert_int_equal(pixel_at(500, 500), BLACK);
+    assert_int_equal(run_frame(), 0);
+}
+
+static void test_frame_clears_stamps_of_dark_pixels_only(void **state)
+{
+    (void)state;
+
+    display_point(3, 3, 2, 0);
+    display_point(4, 3, 2, 0);
+    run_frame();
+    display_age((LIFETIME - 1) * VR17_STEP_US, 0);
+    display_point(4, 3, 2, 0); /* re-lit: stays */
+    display_age(VR17_STEP_US, 0);
+    run_frame();
+    assert_int_equal(stamp_at(3, 3), 0);
+    assert_int_not_equal(stamp_at(4, 3), 0);
+    assert_int_equal(pixel_at(3, 3), BLACK);
+    assert_int_equal(pixel_at(4, 3), colors[0][2][NTTL - 2]);
+}
+
+/* --- Two threads ---------------------------------------------------------- */
+
+#define STRESS_STEPS 400
+
+static _Atomic bool stress_done;
+static _Atomic int stress_frames;
+
+/* The simulator side of the stress test: plot a moving pattern, so tiles
+   keep going dark and lighting up, and step the clock. It runs until at
+   least 50 frames have raced it. */
+static THREAD_FUNC_DEFN(stress_plotter)
+{
+    (void)arg;
+    for (int step = 0; step < STRESS_STEPS || atomic_load(&stress_frames) < 50; step++) {
+        for (int i = 0; i < 2000; i++) {
+            int x = (i * 37 + step * 11) % 1024;
+            int y = (i * 53 + step * 7) % 1024;
+            display_point(x, y, (i + step) % NLEVELS, 0);
+        }
+        display_age(VR17_STEP_US, 0);
+    }
+    atomic_store(&stress_done, true);
+    return THREAD_FUNC_RETURN(NULL);
+}
+
+/* Frames race the plotting; once both are quiet, one more frame must
+   leave the painted frame exactly what the stamps say. */
+static void test_frames_race_plotting_without_losing_points(void **state)
+{
+    sim_thread_t thread;
+
+    (void)state;
+
+    fake.quiet = true;
+    atomic_store(&stress_done, false);
+    atomic_store(&stress_frames, 0);
+    assert_int_equal(sim_thread_create(&thread, stress_plotter, NULL), 0);
+    while (!atomic_load(&stress_done)) {
+        fake.frame_fn(fake.frame_arg);
+        atomic_fetch_add(&stress_frames, 1);
+    }
+    sim_thread_join(thread, NULL);
+    fake.frame_fn(fake.frame_arg);
+    fake.quiet = false;
+
+    uint32_t now = atomic_load(&now_step);
+    int lit = 0;
+    for (int y = 0; y < ypixels; y++) {
+        for (int x = 0; x < xpixels; x++) {
+            uint32_t s = atomic_load(&stamps[(size_t)y * xpixels + x]);
+            uint32_t want = BLACK;
+
+            if (s != 0 && step_age(now, STAMP_STEP(s)) < LIFETIME) {
+                want = colors[0][STAMP_LEVEL(s)][NTTL - 1 - step_age(now, STAMP_STEP(s))];
+                lit++;
+            }
+            if (fake.frame[(size_t)y * xpixels + x] != NEVER_DRAWN || s != 0)
+                assert_int_equal(fake.frame[(size_t)y * xpixels + x], want);
+        }
+    }
+    assert_true(lit > 0);
 }
 
 /* --- Light pen ---------------------------------------------------------- */
@@ -635,9 +964,7 @@ static void test_light_pen_radius_is_scaled(void **state)
 {
     (void)state;
 
-    drain_and_close(&test_device);
-    reset_fake();
-    assert_int_equal(display_init(DIS_VR17, RES_HALF, &test_device), 1);
+    reopen(DIS_VR17, RES_HALF);
 
     /* Pen position is in scaled (window) pixels; radius 8 -> 4 pixels. */
     display_lp_radius(8);
@@ -648,20 +975,14 @@ static void test_light_pen_radius_is_scaled(void **state)
     display_lp_radius(PEN_RADIUS);
 }
 
-/* --- Lines, repaint, sync ---------------------------------------------- */
+/* --- Lines, polling, sync ------------------------------------------------ */
 
-/* Collect the coordinates of recorded point calls. */
-static int collect_points(int xy[][2], int max)
+/* Assert that exactly the n points xy[] are lit. */
+static void assert_lit_points(const int xy[][2], int n)
 {
-    int n = 0;
-    for (int i = 0; i < fake.ncalls && n < max; i++) {
-        if (fake.calls[i].kind == CALL_POINT) {
-            xy[n][0] = fake.calls[i].x;
-            xy[n][1] = fake.calls[i].y;
-            n++;
-        }
-    }
-    return n;
+    for (int i = 0; i < n; i++)
+        assert_int_not_equal(stamp_at(xy[i][0], xy[i][1]), 0);
+    assert_int_equal(count_stamped(), n);
 }
 
 static void test_shallow_line_steps_in_x(void **state)
@@ -669,12 +990,9 @@ static void test_shallow_line_steps_in_x(void **state)
     (void)state;
 
     static const int expected[][2] = {{0, 0}, {1, 1}, {2, 1}, {3, 2}, {4, 2}};
-    int got[8][2];
 
-    clear_calls();
     display_line(0, 0, 4, 2, 3);
-    assert_int_equal(collect_points(got, 8), 5);
-    assert_memory_equal(got, expected, sizeof(expected));
+    assert_lit_points(expected, 5);
 }
 
 static void test_steep_line_steps_in_y(void **state)
@@ -682,12 +1000,9 @@ static void test_steep_line_steps_in_y(void **state)
     (void)state;
 
     static const int expected[][2] = {{0, 0}, {0, 1}, {1, 2}, {1, 3}};
-    int got[8][2];
 
-    clear_calls();
     display_line(0, 0, 1, 3, 3);
-    assert_int_equal(collect_points(got, 8), 4);
-    assert_memory_equal(got, expected, sizeof(expected));
+    assert_lit_points(expected, 4);
 }
 
 static void test_reversed_line_steps_backwards(void **state)
@@ -697,68 +1012,57 @@ static void test_reversed_line_steps_backwards(void **state)
     /* Not the forward line's mirror: the error term starts at the same
        half-step, so the y steps fall on different columns. */
     static const int expected[][2] = {{4, 2}, {3, 1}, {2, 1}, {1, 0}, {0, 0}};
-    int got[8][2];
 
-    clear_calls();
     display_line(4, 2, 0, 0, 3);
-    assert_int_equal(collect_points(got, 8), 5);
-    assert_memory_equal(got, expected, sizeof(expected));
+    assert_lit_points(expected, 5);
 }
 
 static void test_zero_length_line_plots_one_point(void **state)
 {
     (void)state;
 
-    clear_calls();
+    static const int expected[][2] = {{8, 9}};
+
     display_line(8, 9, 8, 9, 3);
-    assert_int_equal(only_point()->x, 8);
-    assert_int_equal(only_point()->y, 9);
+    assert_lit_points(expected, 1);
 }
 
-static void test_repaint_redraws_lit_points_in_raster_order(void **state)
+static void test_age_polls_once_per_call_that_steps(void **state)
 {
     (void)state;
 
-    display_point(5, 2, 1, 0);
-    display_point(1, 2, 6, 0);
-    display_point(9, 0, 3, 0);
-    display_age(VR17_STEP_US, 0);
-
-    clear_calls();
-    display_repaint();
-
-    /* Repaint draws colors[ttl - 1]; the aging step just drew colors[ttl],
-       so a repaint shows each point one step dimmer than it was. */
-    assert_int_equal(fake.ncalls, 4);
-    assert_int_equal(fake.calls[0].x, 9);
-    assert_int_equal(fake.calls[0].y, 0);
-    assert_int_equal(fake.calls[0].pixel, colors[0][3][NTTL - 2]);
-    assert_int_equal(fake.calls[1].x, 1);
-    assert_int_equal(fake.calls[1].y, 2);
-    assert_int_equal(fake.calls[2].x, 5);
-    assert_int_equal(fake.calls[2].y, 2);
-    assert_int_equal(fake.calls[3].kind, CALL_SYNC);
-}
-
-static void test_age_syncs_once_per_refresh_interval_calls(void **state)
-{
-    (void)state;
-
-    /* The sync counter counts calls that reach a DELAY_UNIT, not time:
-       every refresh_interval such calls, whatever their length. */
+    /* Polling follows simulated time: once for each call that completes
+       a step, however the time is split between calls. */
     clear_calls();
     for (int i = 0; i < 25; i++)
         display_age(DELAY_UNIT, 0);
-    assert_int_equal(count_calls(CALL_SYNC), 1);
     assert_int_equal(count_calls(CALL_POLL), 1);
 
     clear_calls();
     for (int i = 0; i < 50; i++)
         display_age(VR17_STEP_US, 0);
-    assert_int_equal(count_calls(CALL_SYNC), 2);
+    assert_int_equal(count_calls(CALL_POLL), 50);
+
+    clear_calls();
+    display_age(10 * VR17_STEP_US, 0);
+    assert_int_equal(count_calls(CALL_POLL), 1);
+    assert_int_equal(fake.calls[0].poll_maxus, 0);
 }
 
-static void test_sync_beep_reset_forward_to_backend(void **state)
+static void test_age_reports_change_only_while_lit(void **state)
+{
+    (void)state;
+
+    assert_int_equal(display_age(VR17_STEP_US, 0), 0);
+    display_point(1, 1, 3, 0);
+    assert_int_equal(display_age(VR17_STEP_US / 2, 0), 0);
+    assert_int_equal(display_age(VR17_STEP_US / 2, 0), 1);
+    display_age((LIFETIME - 1) * VR17_STEP_US, 0);
+    assert_true(display_is_blank());
+    assert_int_equal(display_age(VR17_STEP_US, 0), 0);
+}
+
+static void test_sync_polls_and_beep_forwards(void **state)
 {
     (void)state;
 
@@ -766,28 +1070,34 @@ static void test_sync_beep_reset_forward_to_backend(void **state)
     display_sync();
     display_beep();
     display_reset();
-    assert_int_equal(fake.ncalls, 3);
+    assert_int_equal(fake.ncalls, 2);
     assert_int_equal(fake.calls[0].kind, CALL_POLL);
     assert_int_equal(fake.calls[0].poll_maxus, 0);
-    assert_int_equal(fake.calls[1].kind, CALL_SYNC);
-    assert_int_equal(fake.calls[2].kind, CALL_BEEP);
+    assert_int_equal(fake.calls[1].kind, CALL_BEEP);
 }
 
-static void test_close_ignores_other_device(void **state)
+static void test_close_stops_frames_before_shutdown(void **state)
 {
     (void)state;
 
+    display_point(1, 1, 3, 0);
     clear_calls();
     display_close(&other_device);
-    assert_int_equal(count_calls(CALL_SHUTDOWN), 0);
+    assert_int_equal(fake.ncalls, 0);
     assert_true(initialized);
 
     display_close(&test_device);
-    assert_int_equal(count_calls(CALL_SHUTDOWN), 1);
+    assert_int_equal(fake.ncalls, 2);
+    assert_int_equal(fake.calls[0].kind, CALL_FRAME_FN);
+    assert_false(fake.calls[0].fn_set);
+    assert_int_equal(fake.calls[1].kind, CALL_SHUTDOWN);
     assert_false(initialized);
+    assert_null(stamps);
+    assert_null(fake.frame_fn);
+
     /* Closing again is a no-op. */
     display_close(&test_device);
-    assert_int_equal(count_calls(CALL_SHUTDOWN), 1);
+    assert_int_equal(fake.ncalls, 2);
 }
 
 /* --- Slowdown polling --------------------------------------------------- */
@@ -801,22 +1111,21 @@ static void test_slowdown_polls_and_sleeps_off_excess_time(void **state)
     fake.elapsed_value = ~0UL;
     clear_calls();
     display_age(1000, 1);
-    assert_int_equal(count_delay_polls(), 1);
-    assert_int_equal(fake.calls[0].kind, CALL_POLL);
+    assert_int_equal(count_calls(CALL_POLL), 1);
     assert_int_equal(fake.calls[0].poll_maxus, 0);
 
     /* Not enough simulated time for the next check (period 1125 us). */
     clear_calls();
     display_age(DELAY_UNIT, 1);
-    assert_int_equal(count_delay_polls(), 0);
+    assert_int_equal(count_calls(CALL_POLL), 0);
 
     /* 1250 us simulated in 250 us real: sleep (poll) the 1000 us excess.
-       The earlier 250 us call counts toward the next check. */
+       The earlier 250 us call counts toward the next check. (2250 us in
+       all, short of a step, so there is no step poll.) */
     fake.elapsed_value = 250;
     clear_calls();
     display_age(1000, 1);
-    assert_int_equal(count_delay_polls(), 1);
-    assert_int_equal(fake.calls[0].kind, CALL_POLL);
+    assert_int_equal(count_calls(CALL_POLL), 1);
     assert_int_equal(fake.calls[0].poll_maxus, 1000);
 }
 
@@ -882,10 +1191,23 @@ static void test_first_use_initializes_default_type30(void **state)
     assert_int_equal(display_scale(), RES_HALF);
     /* P7 half-life 125000 us -> 32 steps/s -> 125 DELAY_UNITs per step. */
     assert_int_equal(refresh_interval, 125);
-
-    for (int i = 0; i < 4 * NTTL && !display_is_blank(); i++)
-        display_age(125 * DELAY_UNIT, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(5, 5)), 3);
     display_close(NULL);
+}
+
+static void test_failed_frame_callback_fails_init(void **state)
+{
+    (void)state;
+
+    reset_fake();
+    fake.fail_frame_fn = true;
+    assert_int_equal(display_init(DIS_VR17, RES_FULL, &test_device), 0);
+    assert_false(initialized);
+    /* The window that was opened is shut again, and nothing is left. */
+    assert_int_equal(count_calls(CALL_INIT), 1);
+    assert_int_equal(count_calls(CALL_SHUTDOWN), 1);
+    assert_null(stamps);
+    assert_null(tile_dirty);
 }
 
 static void test_failed_init_disables_display_for_good(void **state)
@@ -910,26 +1232,38 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         DISPLAY_TEST(test_init_reports_geometry_to_backend),
+        DISPLAY_TEST(test_init_installs_frame_callback),
         DISPLAY_TEST(test_init_derives_decay_timing_from_half_life),
         DISPLAY_TEST(test_init_builds_color_table_for_every_age_and_level),
         DISPLAY_TEST(test_color_table_dims_with_age_and_level),
         DISPLAY_TEST(test_reinit_same_type_succeeds_other_type_fails),
         DISPLAY_TEST(test_two_color_display_builds_second_table),
-        DISPLAY_TEST(test_point_draws_newest_color_and_lights_display),
-        DISPLAY_TEST(test_point_decays_one_step_per_refresh_interval),
-        DISPLAY_TEST(test_age_below_one_delay_unit_accumulates),
-        DISPLAY_TEST(test_points_expire_in_plot_order),
-        DISPLAY_TEST(test_one_age_call_can_expire_several_steps),
+        DISPLAY_TEST(test_stamp_packs_step_level_and_color),
+        DISPLAY_TEST(test_step_age_wraps_and_treats_future_stamps_as_new),
+        DISPLAY_TEST(test_step_clock_advances_on_simulated_time),
+        DISPLAY_TEST(test_step_clock_wraps_at_24_bits),
+        DISPLAY_TEST(test_point_is_drawn_by_the_next_frame),
+        DISPLAY_TEST(test_point_decays_one_step_per_step_clock),
+        DISPLAY_TEST(test_age_below_one_step_accumulates),
+        DISPLAY_TEST(test_points_age_together_on_the_step_clock),
+        DISPLAY_TEST(test_one_age_call_can_pass_several_steps),
         DISPLAY_TEST(test_replot_restarts_decay_from_newest_age),
-        DISPLAY_TEST(test_replot_of_queue_head_keeps_followers_on_time),
         DISPLAY_TEST(test_recent_replot_alternates_brightness),
-        DISPLAY_TEST(test_replot_at_max_level_is_not_redrawn),
+        DISPLAY_TEST(test_identical_replot_draws_nothing),
         DISPLAY_TEST(test_dim_replot_overwrites_bright_point),
         DISPLAY_TEST(test_points_off_screen_are_ignored),
+        DISPLAY_TEST(test_corners_land_in_the_corner_tiles),
         DISPLAY_TEST(test_half_resolution_scales_coordinates),
         DISPLAY_TEST(test_quarter_resolution_divides_coordinates),
         DISPLAY_TEST(test_second_color_uses_second_table),
-        DISPLAY_TEST(test_close_with_lit_points_then_reinit_keeps_timing),
+        DISPLAY_TEST(test_close_with_lit_points_then_reinit_starts_fresh),
+        DISPLAY_TEST(test_only_tiles_with_changes_are_drawn),
+        DISPLAY_TEST(test_dark_tiles_leave_the_active_list),
+        DISPLAY_TEST(test_edge_tiles_are_clipped),
+        DISPLAY_TEST(test_stopped_simulator_freezes_the_display),
+        DISPLAY_TEST(test_repaint_redraws_every_tile),
+        DISPLAY_TEST(test_frame_clears_stamps_of_dark_pixels_only),
+        DISPLAY_TEST(test_frames_race_plotting_without_losing_points),
         DISPLAY_TEST(test_light_pen_hits_within_radius),
         DISPLAY_TEST(test_light_pen_absent_never_hits),
         DISPLAY_TEST(test_light_pen_radius_is_scaled),
@@ -937,14 +1271,15 @@ int main(void)
         DISPLAY_TEST(test_steep_line_steps_in_y),
         DISPLAY_TEST(test_reversed_line_steps_backwards),
         DISPLAY_TEST(test_zero_length_line_plots_one_point),
-        DISPLAY_TEST(test_repaint_redraws_lit_points_in_raster_order),
-        DISPLAY_TEST(test_age_syncs_once_per_refresh_interval_calls),
-        DISPLAY_TEST(test_sync_beep_reset_forward_to_backend),
-        DISPLAY_TEST(test_close_ignores_other_device),
+        DISPLAY_TEST(test_age_polls_once_per_call_that_steps),
+        DISPLAY_TEST(test_age_reports_change_only_while_lit),
+        DISPLAY_TEST(test_sync_polls_and_beep_forwards),
+        DISPLAY_TEST(test_close_stops_frames_before_shutdown),
         DISPLAY_TEST(test_slowdown_polls_and_sleeps_off_excess_time),
         DISPLAY_TEST(test_spacewar_keys_hold_switches_while_down),
         DISPLAY_TEST(test_test_switch_keys_toggle_on_key_up),
         cmocka_unit_test_teardown(test_first_use_initializes_default_type30, teardown_display),
+        cmocka_unit_test(test_failed_frame_callback_fails_init),
         cmocka_unit_test(test_failed_init_disables_display_for_good),
     };
 

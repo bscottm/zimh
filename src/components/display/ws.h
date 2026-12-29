@@ -43,21 +43,32 @@
 
 struct DEVICE;
 
-/* Open an xp by yp pixel window titled name; true on success. */
+/* Open an xp by yp pixel window titled name, cleared to black; true on
+   success. */
 bool ws_init(const char *name, int xp, int yp, struct DEVICE *dptr);
 void ws_shutdown(void);
 
 /*
  * Map a color with 16-bit components to the backend's pixel value.
- * display.c stores the pixel and hands it back to ws_display_point().
+ * display.c stores the pixel and hands it back to ws_draw().
  */
 uint32_t ws_color_rgb(int r, int g, int b);
 
-/* Paint one pixel; (0,0) is the lower left corner. */
-void ws_display_point(int x, int y, uint32_t pixel);
+/*
+ * Run fn(arg) every period_ms milliseconds on the window system's
+ * thread (the SDL thread), not the simulator's, while the window is
+ * open. A NULL fn removes it; once that returns, fn is not running and
+ * will not run again. True on success.
+ */
+typedef void (*ws_frame_fn)(void *arg);
+bool ws_set_frame_callback(int period_ms, ws_frame_fn fn, void *arg);
 
-/* Show everything painted so far. */
-void ws_sync(void);
+/*
+ * From the frame callback only: paint a w by h block of pixels, rows
+ * top to bottom, at (x, y) in window coordinates (0,0 is the TOP left).
+ * What is painted is shown without further calls.
+ */
+void ws_draw(int x, int y, int w, int h, const uint32_t *pixels);
 
 /* Collect mouse and keyboard input, first sleeping maxus microseconds
    if that is a millisecond or more. */

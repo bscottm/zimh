@@ -38,6 +38,12 @@ sim_video layer (SDL2). display.c reaches it only through the small
 interface in ws.h, which the unit tests replace with a fake. The
 original X11, Win32 and Carbon backends have been removed.
 
+Phosphor decay: the simulator thread only stamps pixels (the step it
+was lit on, level and color) and marks their 32x32 tile dirty; all
+points age together on one step clock driven by simulated time. A
+frame callback on the SDL thread redraws the dirty tiles, and every
+partly lit tile when the clock steps. See the comments in display.c.
+
 Started from VC8E simulator by Douglas W. Jones
 (distribution 5, of Feb 4, 1997);
 

@@ -14,36 +14,46 @@
  */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_cmocka.h"
 
 #define vid_beep fake_vid_beep
-#define vid_close fake_vid_close
-#define vid_draw fake_vid_draw
+#define vid_close_window fake_vid_close_window
+#define vid_draw_window fake_vid_draw_window
 #define vid_map_rgb fake_vid_map_rgb
-#define vid_open fake_vid_open
+#define vid_open_window fake_vid_open_window
 #define vid_poll_kb fake_vid_poll_kb
 #define vid_poll_mouse fake_vid_poll_mouse
-#define vid_refresh fake_vid_refresh
-#define vid_set_cursor fake_vid_set_cursor
-#define vid_set_cursor_position fake_vid_set_cursor_position
+#define vid_refresh_window fake_vid_refresh_window
+#define vid_set_cursor_window fake_vid_set_cursor_window
+#define vid_set_cursor_position_window fake_vid_set_cursor_position_window
+#define vid_set_frame_callback fake_vid_set_frame_callback
 
 #include "sim_ws.c"
 
 /* --- Fake sim_video and display.c ------------------------------------ */
 
 #define MAX_EVENTS 64
+#define MAX_PIXELS 64
 
 static struct {
     t_stat open_status;
+    t_stat frame_status;
     int opens, closes, draws, refreshes, beeps;
+    VID_DISPLAY *window; /* the one handed out by vid_open_window() */
     DEVICE *open_dptr;
     const char *open_title;
     uint32_t open_w, open_h;
     int open_flags;
     int32_t draw_x, draw_y, draw_w, draw_h;
-    uint32_t *draw_buf;
+    uint32_t frame[MAX_PIXELS]; /* what was drawn, top row first */
+    VID_FRAME_CALLBACK frame_cb;
+    void *frame_arg;
+    uint32_t frame_period;
+    int frame_calls;
+    bool wrong_window; /* a call named a window other than the open one */
     int cursors;
     uint32_t cursor_w, cursor_h, cursor_hot_x, cursor_hot_y;
     int positions;
@@ -62,7 +72,15 @@ uchar_t display_last_char;
 uchar_t display_lp_sw;
 uchar_t display_tablet;
 
-t_stat vid_open(DEVICE *dptr, const char *title, uint32_t width, uint32_t height, int flags)
+/* Note a call made on a window that is not the open one. */
+static void check_window(VID_DISPLAY *vptr)
+{
+    if (vptr == NULL || vptr != fake.window)
+        fake.wrong_window = true;
+}
+
+t_stat vid_open_window(VID_DISPLAY **vptr, DEVICE *dptr, const char *title, uint32_t width, uint32_t height,
+                       int flags)
 {
     fake.opens++;
     fake.open_dptr = dptr;
@@ -70,12 +88,24 @@ t_stat vid_open(DEVICE *dptr, const char *title, uint32_t width, uint32_t height
     fake.open_w = width;
     fake.open_h = height;
     fake.open_flags = flags;
-    return fake.open_status;
+    assert_true(width * height <= MAX_PIXELS);
+    for (int i = 0; i < MAX_PIXELS; i++)
+        fake.frame[i] = 0; /* not yet drawn */
+    if (fake.open_status != SCPE_OK) {
+        *vptr = NULL;
+        return fake.open_status;
+    }
+    /* The handle is opaque; sim_ws.c frees it after closing. */
+    *vptr = fake.window = (VID_DISPLAY *)malloc(16);
+    return SCPE_OK;
 }
 
-t_stat vid_close(void)
+t_stat vid_close_window(VID_DISPLAY *vptr)
 {
+    check_window(vptr);
     fake.closes++;
+    fake.frame_cb = NULL; /* closing a window drops its callback */
+    fake.window = NULL;
     return SCPE_OK;
 }
 
@@ -85,19 +115,35 @@ uint32_t vid_map_rgb(uint8_t r, uint8_t g, uint8_t b)
     return 0xff000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
 }
 
-void vid_draw(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
+void vid_draw_window(VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
 {
+    check_window(vptr);
     fake.draws++;
     fake.draw_x = x;
     fake.draw_y = y;
     fake.draw_w = w;
     fake.draw_h = h;
-    fake.draw_buf = buf;
+    assert_true(x >= 0 && y >= 0 && x + w <= (int32_t)fake.open_w && y + h <= (int32_t)fake.open_h);
+    for (int32_t row = 0; row < h; row++)
+        memcpy(&fake.frame[(y + row) * fake.open_w + x], &buf[row * w], w * sizeof(*buf));
 }
 
-void vid_refresh(void)
+void vid_refresh_window(VID_DISPLAY *vptr)
 {
+    check_window(vptr);
     fake.refreshes++;
+}
+
+t_stat vid_set_frame_callback(VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg)
+{
+    check_window(vptr);
+    fake.frame_calls++;
+    if (fake.frame_status != SCPE_OK)
+        return fake.frame_status;
+    fake.frame_cb = callback;
+    fake.frame_arg = arg;
+    fake.frame_period = period_ms;
+    return SCPE_OK;
 }
 
 void vid_beep(void)
@@ -105,9 +151,10 @@ void vid_beep(void)
     fake.beeps++;
 }
 
-t_stat vid_set_cursor(bool visible, uint32_t width, uint32_t height, uint8_t *data, uint8_t *mask,
-                      uint32_t hot_x, uint32_t hot_y)
+t_stat vid_set_cursor_window(VID_DISPLAY *vptr, bool visible, uint32_t width, uint32_t height, uint8_t *data,
+                             uint8_t *mask, uint32_t hot_x, uint32_t hot_y)
 {
+    check_window(vptr);
     assert_true(visible);
     assert_non_null(data);
     assert_non_null(mask);
@@ -119,8 +166,9 @@ t_stat vid_set_cursor(bool visible, uint32_t width, uint32_t height, uint8_t *da
     return SCPE_OK;
 }
 
-void vid_set_cursor_position(int32_t x, int32_t y)
+void vid_set_cursor_position_window(VID_DISPLAY *vptr, int32_t x, int32_t y)
 {
+    check_window(vptr);
     fake.positions++;
     fake.pos_x = x;
     fake.pos_y = y;
@@ -226,18 +274,22 @@ static int teardown_open(void **state)
     push_key(SIM_KEY_CTRL_L, SIM_KEYPRESS_UP);
     ws_poll(0);
     ws_poll(0);
-    if (surface)
+    if (window)
         ws_shutdown();
+    assert_false(fake.wrong_window);
     return 0;
 }
 
-/* Present the frame and return the buffer handed to vid_draw(). */
-static const uint32_t *synced_frame(void)
+/* A display.c frame function: draw a green pixel at window (1, 2). */
+static int frames_run;
+
+static void draw_green(void *arg)
 {
-    fake.draws = 0;
-    ws_sync();
-    assert_int_equal(fake.draws, 1);
-    return fake.draw_buf;
+    static const uint32_t green = GREEN;
+
+    frames_run++;
+    assert_ptr_equal(arg, &frames_run);
+    ws_draw(1, 2, 1, 1, &green);
 }
 
 /* --- Opening and closing ---------------------------------------------- */
@@ -260,18 +312,16 @@ static void test_init_opens_a_window_of_the_display_size(void **state)
     assert_int_equal(fake.cursor_hot_y, 0);
 }
 
-static void test_new_frame_is_black(void **state)
+static void test_new_window_is_cleared_and_shown(void **state)
 {
     (void)state;
 
-    const uint32_t *frame = synced_frame();
-    assert_int_equal(fake.draw_x, 0);
-    assert_int_equal(fake.draw_y, 0);
-    assert_int_equal(fake.draw_w, XP);
-    assert_int_equal(fake.draw_h, YP);
-    assert_int_equal(fake.refreshes, 1);
+    /* Every pixel is painted black, and the result presented. */
     for (int i = 0; i < XP * YP; i++)
-        assert_int_equal(frame[i], BLACK);
+        assert_int_equal(fake.frame[i], BLACK);
+    assert_int_equal(fake.refreshes, 1);
+    assert_int_equal(fake.draw_w, XP); /* the last row */
+    assert_int_equal(fake.draw_y, YP - 1);
 }
 
 static void test_failed_open_leaves_backend_closed(void **state)
@@ -282,24 +332,27 @@ static void test_failed_open_leaves_backend_closed(void **state)
     reset_fake();
     fake.open_status = SCPE_IOERR;
     assert_false(ws_init("VR17", XP, YP, &test_device));
+    assert_null(window);
     assert_int_equal(fake.cursors, 0);
-
-    /* Painting and syncing a closed backend are harmless no-ops. */
-    ws_display_point(0, 0, GREEN);
-    ws_sync();
     assert_int_equal(fake.draws, 0);
-    assert_int_equal(fake.refreshes, 0);
+
+    /* Drawing on a closed backend, or asking it for frames, does nothing. */
+    ws_draw(0, 0, 1, 1, &(uint32_t){GREEN});
+    assert_int_equal(fake.draws, 0);
+    assert_false(ws_set_frame_callback(10, draw_green, &frames_run));
+    assert_true(ws_set_frame_callback(10, NULL, NULL));
+    assert_int_equal(fake.frame_calls, 0);
 }
 
-static void test_shutdown_closes_window_and_frees_frame(void **state)
+static void test_shutdown_closes_the_window(void **state)
 {
     (void)state;
 
     ws_shutdown();
     assert_int_equal(fake.closes, 1);
-    assert_null(surface);
-    ws_sync();
-    assert_int_equal(fake.draws, 0);
+    assert_null(window);
+    ws_draw(0, 0, 1, 1, &(uint32_t){GREEN});
+    assert_int_equal(fake.draws, YP); /* only the rows that cleared it */
 }
 
 static void test_reopen_takes_the_new_size(void **state)
@@ -309,12 +362,11 @@ static void test_reopen_takes_the_new_size(void **state)
     ws_shutdown();
     assert_true(ws_init("Type 30", 2, 2, NULL));
     assert_null(fake.open_dptr);
-    synced_frame();
     assert_int_equal(fake.draw_w, 2);
-    assert_int_equal(fake.draw_h, 2);
+    assert_int_equal(fake.draw_y, 1);
 }
 
-/* --- Colors and points ------------------------------------------------- */
+/* --- Colors, drawing and frames --------------------------------------- */
 
 static void test_color_takes_high_byte_of_each_component(void **state)
 {
@@ -324,40 +376,58 @@ static void test_color_takes_high_byte_of_each_component(void **state)
     assert_int_equal(ws_color_rgb(0, 0, 0), BLACK);
 }
 
-static void test_point_origin_is_lower_left(void **state)
+static void test_draw_paints_window_coordinates(void **state)
 {
     (void)state;
 
-    ws_display_point(1, 0, GREEN);
-    ws_display_point(0, YP - 1, 0xff0000ffu);
-    const uint32_t *frame = synced_frame();
-    assert_int_equal(frame[(YP - 1) * XP + 1], GREEN);
-    assert_int_equal(frame[0], 0xff0000ffu);
+    /* A 2x2 block at the top right, rows top to bottom; no y flip here. */
+    static const uint32_t block[] = {GREEN, 0xff0000ffu, 0xffff0000u, GREEN};
+
+    ws_draw(XP - 2, 0, 2, 2, block);
+    assert_int_equal(fake.frame[XP - 2], GREEN);
+    assert_int_equal(fake.frame[XP - 1], 0xff0000ffu);
+    assert_int_equal(fake.frame[XP + XP - 2], 0xffff0000u);
+    assert_int_equal(fake.frame[XP + XP - 1], GREEN);
+    assert_int_equal(fake.frame[2 * XP], BLACK);
 }
 
-static void test_points_off_the_frame_are_dropped(void **state)
+static void test_frame_callback_runs_the_display_function(void **state)
 {
     (void)state;
 
-    ws_display_point(-1, 0, GREEN);
-    ws_display_point(XP, 0, GREEN);
-    ws_display_point(0, -1, GREEN);
-    ws_display_point(0, YP, GREEN);
-    ws_display_point(XP, YP, GREEN);
-    const uint32_t *frame = synced_frame();
-    for (int i = 0; i < XP * YP; i++)
-        assert_int_equal(frame[i], BLACK);
+    frames_run = 0;
+    assert_true(ws_set_frame_callback(10, draw_green, &frames_run));
+    assert_int_equal(fake.frame_period, 10);
+    assert_non_null(fake.frame_cb);
+
+    /* What sim_video's SDL thread does each period. */
+    fake.frame_cb(fake.window, fake.frame_arg);
+    assert_int_equal(frames_run, 1);
+    assert_int_equal(fake.frame[2 * XP + 1], GREEN);
+
+    /* Removing it reaches sim_video before the function is forgotten. */
+    assert_true(ws_set_frame_callback(10, NULL, NULL));
+    assert_null(fake.frame_cb);
+    assert_null(frame_fn);
 }
 
-static void test_point_corners_land_in_the_frame(void **state)
+static void test_frame_callback_failure_is_reported(void **state)
 {
     (void)state;
 
-    ws_display_point(0, 0, GREEN);
-    ws_display_point(XP - 1, YP - 1, GREEN);
-    const uint32_t *frame = synced_frame();
-    assert_int_equal(frame[(YP - 1) * XP], GREEN);
-    assert_int_equal(frame[XP - 1], GREEN);
+    fake.frame_status = SCPE_ARG;
+    assert_false(ws_set_frame_callback(10, draw_green, &frames_run));
+    assert_null(frame_fn);
+}
+
+static void test_shutdown_forgets_the_frame_function(void **state)
+{
+    (void)state;
+
+    assert_true(ws_set_frame_callback(10, draw_green, &frames_run));
+    ws_shutdown();
+    assert_null(fake.frame_cb);
+    assert_null(frame_fn);
 }
 
 static void test_beep_forwards(void **state)
@@ -654,14 +724,15 @@ int main(void)
         /* Runs first: os_elapsed() has never been called. */
         cmocka_unit_test(test_elapsed_reports_microseconds_between_calls),
         OPEN_TEST(test_init_opens_a_window_of_the_display_size),
-        OPEN_TEST(test_new_frame_is_black),
+        OPEN_TEST(test_new_window_is_cleared_and_shown),
         OPEN_TEST(test_failed_open_leaves_backend_closed),
-        OPEN_TEST(test_shutdown_closes_window_and_frees_frame),
+        OPEN_TEST(test_shutdown_closes_the_window),
         OPEN_TEST(test_reopen_takes_the_new_size),
         OPEN_TEST(test_color_takes_high_byte_of_each_component),
-        OPEN_TEST(test_point_origin_is_lower_left),
-        OPEN_TEST(test_points_off_the_frame_are_dropped),
-        OPEN_TEST(test_point_corners_land_in_the_frame),
+        OPEN_TEST(test_draw_paints_window_coordinates),
+        OPEN_TEST(test_frame_callback_runs_the_display_function),
+        OPEN_TEST(test_frame_callback_failure_is_reported),
+        OPEN_TEST(test_shutdown_forgets_the_frame_function),
         OPEN_TEST(test_beep_forwards),
         OPEN_TEST(test_poll_without_input_changes_nothing),
         OPEN_TEST(test_button_down_aims_light_pen_in_display_coordinates),
