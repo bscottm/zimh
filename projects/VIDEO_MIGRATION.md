@@ -448,17 +448,61 @@ Known limits, for later stages:
 
 ### Stage 5: Display Library Cleanup
 
-- [ ] Delete `x11.c`, `win32.c`, `carbon.c` (completes
-      `projects/DISPLAY_BACKENDS.md`).
-- [ ] Keep a small renamed backend interface in place of `ws.h` (the
-      test seam for `display.c`); retarget the SDL backend to the new
-      API. 1bd72e77 folded `sim_ws.c` into `display.c` and lost this
-      seam; do not repeat that.
-- [ ] Port the deduplicating color palette (`beam_colors` indices into
-      `disp_colors`).
-- [ ] vt11/ng: `DEBUGF` -> `sim_debug`, `void *` -> `DEVICE *`, enum
-      renames (`CHAR` -> `VT11CHAR`, `POINT` -> `ABSPOINT`).
-- [ ] Keep ZIMH-only `DIS_LINC` and `color_p19`.
+- [x] Delete `x11.c`, `win32.c`, `carbon.c` (completes, and removes,
+      `projects/DISPLAY_BACKENDS.md`). The README and the `tst340.c`
+      build note no longer mention them. `test.c`, `tst340.c` and
+      `vttest.c` stay as examples but are not built: they would need
+      sim_video, and through it SCP.
+- [x] Keep a small backend interface (`ws.h`) as `display.c`'s test seam.
+      Deviation: the `ws_` names and the header name are kept, since
+      they are accurate and have two users (`sim_ws.c` and the fake in
+      `test_display.c`); the types change instead:
+  - colors are `uint32_t` pixels rather than `void *` handles, so
+    `ws_color_black()`/`ws_color_white()` and the allocation-failure
+    fallback in `phosphor_init()` are gone;
+  - `ws_init()` returns `bool` and loses its unused `ncolors`;
+    `ws_poll()` loses its unused value pointer and result;
+  - device pointers are `struct DEVICE *` throughout the display
+    library (`display.h`, `vt11.h`, `ng.h`, `type340.h`, `iii.h`),
+    declared incomplete so the headers do not need `sim_defs.h`.
+- [x] Palette. Deviation: 1bd72e77's deduplicating palette
+      (`beam_colors` indices into `disp_colors`) is the same linear
+      dedup `sim_ws.c` already had, behind a second indirection. Both
+      are dropped: `display.c` stores pixels directly in
+      `colors[2][NLEVELS][NTTL]`, with age 0 explicitly black.
+- [x] `sim_ws.c` fixes:
+  - `ws_color_rgb()` returned pointers into an array it later
+    `realloc()`ed, so stored colors could dangle;
+  - `ws_display_point()` accepted `x == xpixels` and `y == ypixels`
+    (the latter wrote before the frame) and negative coordinates;
+  - dead `PIX_SIZE` scaling (always 1, and wrong if larger) removed;
+  - SDL's `Uint8` replaced with `uint8_t`, so the backend needs no SDL
+    headers;
+  - `SIM_KEY_BACKSLASH` did not set `display_last_char` (only
+    `SIM_KEY_LEFT_BACKSLASH` did);
+  - a failed open leaves no frame behind, `ws_sync()` before an open
+    is a no-op, and `ws_shutdown()` frees the frame;
+  - a cursor that cannot be made is skipped rather than dereferenced.
+- [x] `sim_ws.c` unit tests (`unit-sim-ws`): window open and failure,
+      frame clearing, y inversion and clipping, light pen and cursor
+      switching, tablet mode, key mapping, `display_last_char`, the
+      keyboard hook, cursor image decoding, `os_elapsed()`, and the
+      poll sleep. The real sim_video is linked too, so the test renames
+      the `vid_*` calls `sim_ws.c` makes to fakes with macros.
+- [x] vt11/ng: the `#define DEVICE void` hack and its `printf`
+      fallback are gone; both include `sim_defs.h`/`scp.h` and their
+      `DEBUGF` is a one-line wrapper over `sim_debug()`, which also
+      skips the call entirely when debugging is off (it used to call
+      `_sim_debug_device()` for every traced instruction). Deviation:
+      `DEBUGF` stays as that wrapper rather than spelling out
+      `sim_debug (vt11_dbit, vt11_dptr, ...)` at 120 call sites.
+      Enum renames `CHAR` -> `VT11CHAR`, `POINT` -> `ABSPOINT`.
+- [x] Keep ZIMH-only `DIS_LINC` and `color_p19` (untouched).
+
+Not done here: `type340.c` keeps its compile-time `printf` `DEBUGF`;
+the shift state in `key_to_ascii()` does not apply to digits
+(`!` cannot be typed); `ws_sync()` still draws the whole frame on
+every sync (stage 7's tiles replace it).
 
 ### Stage 6: Leftovers
 
