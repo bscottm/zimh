@@ -21,6 +21,7 @@
 #include "sim_video_internal.h"
 #include "scp.h"
 #include "string_util.h"
+#include "simvideo/video_geometry.h"
 
 int vid_active = 0;
 int32_t vid_cursor_x;
@@ -478,6 +479,7 @@ void vid_beep_event (void);
 static void vid_beep_setup (int duration_ms, int tone_frequency);
 static void vid_beep_cleanup (void);
 static void vid_controllers_cleanup (void);
+static int vid_resize_window (VID_DISPLAY *vptr, int w, int h);
 
 struct VID_DISPLAY {
 bool vid_active_window;
@@ -488,6 +490,7 @@ int32_t vid_height;
 bool vid_ready;
 char vid_title[128];
 SDL_Texture *vid_texture;                               /* video buffer in GPU */
+SDL_Texture *vid_canvas;                                /* blended frame, render target */
 SDL_Renderer *vid_renderer;
 SDL_Window *vid_window;                                 /* window handle */
 SDL_PixelFormat *vid_format;
@@ -684,7 +687,6 @@ main_argc = argc;
 main_argv = argv;
 
 SDL_SetMainReady ();
-SDL_SetHint (SDL_HINT_RENDER_DRIVER, "software");
 #if defined (SDL_HINT_VIDEO_ALLOW_SCREENSAVER)
 /* If this hint is defined, the default is to disable the screen saver.
     We want to leave the screen saver enabled. */
@@ -953,6 +955,7 @@ vptr->vid_height = height;
 vptr->vid_mouse_captured = false;
 vptr->vid_cursor_visible = (vptr->vid_flags & SIM_VID_INPUTCAPTURED) != 0;
 vptr->vid_blending = false;
+vptr->vid_canvas = NULL;
 vptr->vid_ready = false;
 
 if (!vid_active) {
@@ -1727,6 +1730,53 @@ if (SDL_SemWait (vid_key_events.sem) == 0) {
     }
 }
 
+/* Describe how vptr's frame is shown in its window, for mouse mapping.
+   Returns false when a logical size is set: SDL then maps mouse events
+   to logical coordinates itself. */
+static bool vid_get_view (VID_DISPLAY *vptr, vid_view_t *view)
+{
+    int logical_w, logical_h;
+
+    SDL_RenderGetLogicalSize (vptr->vid_renderer, &logical_w, &logical_h);
+    if (logical_w != 0 || logical_h != 0)
+        return false;
+    view->native_w = vptr->vid_width;
+    view->native_h = vptr->vid_height;
+    SDL_GetWindowSize (vptr->vid_window, &view->window_w, &view->window_h);
+    if (SDL_GetRendererOutputSize (vptr->vid_renderer, &view->output_w,
+                                   &view->output_h) != 0) {
+        view->output_w = view->window_w;
+        view->output_h = view->window_h;
+    }
+    view->stretch = (vptr->vid_flags & SIM_VID_IGNORE_VBAR) != 0;
+    return true;
+}
+
+/* Map a mouse event position, in window points, to the frame buffer
+   pixel under it. */
+static void vid_mouse_to_native (VID_DISPLAY *vptr, int32_t *x, int32_t *y)
+{
+    vid_view_t view;
+    int nx, ny;
+
+    if (!vid_get_view (vptr, &view))
+        return;
+    vid_window_to_native (&view, *x, *y, &nx, &ny);
+    *x = nx;
+    *y = ny;
+}
+
+/* Warp the mouse, in the window with mouse focus, to the window point
+   showing frame buffer pixel (x, y) of vptr. */
+static void vid_warp_to_native (VID_DISPLAY *vptr, int x, int y)
+{
+    vid_view_t view;
+
+    if (vid_get_view (vptr, &view))
+        vid_native_to_window (&view, x, y, &x, &y);
+    SDL_WarpMouseInWindow (NULL, x, y);
+}
+
 static void vid_mouse_move (SDL_MouseMotionEvent *event)
 {
 SDL_Event dummy_event;
@@ -1755,6 +1805,9 @@ while (SDL_PeepEvents (&dummy_event, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSE
     sim_debug (SIM_VID_DBG_MOUSE, vptr->vid_dev, "Mouse Move Event: Additional Event Coalesced:pos:(%d,%d) rel:(%d,%d) buttons:(%d,%d,%d)\n",
         dev->x, dev->y, dev->xrel, dev->yrel, (dev->state & SDL_BUTTON(SDL_BUTTON_LEFT)) ? 1 : 0, (dev->state & SDL_BUTTON(SDL_BUTTON_MIDDLE)) ? 1 : 0, (dev->state & SDL_BUTTON(SDL_BUTTON_RIGHT)) ? 1 : 0);
     };
+/* Positions (and so uncaptured motion) are in frame buffer pixels;
+   captured relative motion stays in raw mouse units. */
+vid_mouse_to_native (vptr, &event->x, &event->y);
 if (SDL_SemWait (vid_mouse_events.sem) == 0) {
     if (!vptr->vid_mouse_captured) {
         event->xrel = (event->x - vid_cursor_x);
@@ -1817,7 +1870,7 @@ if ((!vptr->vid_mouse_captured) && (vptr->vid_flags & SIM_VID_INPUTCAPTURED)) {
         sim_debug (SIM_VID_DBG_KEY, vptr->vid_dev, "vid_mouse_button() - Cursor Captured\n");
         if (SDL_SetRelativeMouseMode (SDL_TRUE) < 0)        /* lock cursor to window, hide cursor */
             sim_printf ("%s: vid_mouse_button(): SDL_SetRelativeMouseMode error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-        SDL_WarpMouseInWindow (NULL, vptr->vid_width/2, vptr->vid_height/2);/* back to center */
+        vid_warp_to_native (vptr, vptr->vid_width/2, vptr->vid_height/2);/* back to center */
         SDL_PumpEvents ();
         while (SDL_PeepEvents (&dummy_event, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION)) {};
         vptr->vid_mouse_captured = true;
@@ -1827,6 +1880,7 @@ if ((!vptr->vid_mouse_captured) && (vptr->vid_flags & SIM_VID_INPUTCAPTURED)) {
 if (!sim_is_running)
     return;
 state = (event->state == SDL_PRESSED) ? true : false;
+vid_mouse_to_native (vptr, &event->x, &event->y);
 if (SDL_SemWait (vid_mouse_events.sem) == 0) {
     switch (event->button) {
         case SDL_BUTTON_LEFT:
@@ -1878,7 +1932,7 @@ user_event.user.data2 = NULL;
 while (SDL_PushEvent (&user_event) < 0)
     sim_os_ms_sleep (100);
 #else
-    SDL_SetWindowSize(vptr->vid_window, w, h);
+vid_resize_window (vptr, w, h);
 #endif
 }
 
@@ -1939,47 +1993,125 @@ t_stat vid_set_fullscreen (bool flag)
 return vid_set_fullscreen_window (&vid_first, flag);
 }
 
-static void vid_stretch(VID_DISPLAY *vptr, SDL_Rect *r)
+/* Shrink and move vptr's window so that a w x h client area, together
+   with the window decorations, fits on the usable area of the window's
+   display (the screen minus task bars, docks and menu bars). A window
+   that already fits keeps its size and is moved only as far as needed.
+   Returns the client width as a percentage of w. */
+static int vid_fit_to_display (VID_DISPLAY *vptr, int w, int h)
 {
-/* Return in r a rectangle with the same aspect ratio as the video
-   buffer but scaled to fit precisely in the output window.  Normally,
-   the buffer and the window have the same sizes, but if the window is
-   resized, or fullscreen is in effect, they are not. */
-int w, h;
-SDL_GetRendererOutputSize(vptr->vid_renderer, &w, &h);
-if ((double)h / vptr->vid_height < (double)w / vptr->vid_width) {
-    r->w = vptr->vid_width * h / vptr->vid_height;
-    r->h = h;
-    r->x = (w - r->w) / 2;
-    r->y = 0;
+    vid_borders_t borders = {0, 0, 0, 0};
+    vid_rect_t current = {0, 0, w, h};
+    SDL_Rect bounds;
+    int display = SDL_GetWindowDisplayIndex (vptr->vid_window);
+
+    if (display < 0 || SDL_GetDisplayUsableBounds (display, &bounds) != 0) {
+        SDL_SetWindowSize (vptr->vid_window, w, h);
+        return 100;
     }
-else {
-    r->w = w;
-    r->h = vptr->vid_height * w / vptr->vid_width;
-    r->x = 0;
-    r->y = (h - r->h) / 2;
+    /* Not every window system reports decoration sizes; assume none. */
+    if (SDL_GetWindowBordersSize (vptr->vid_window, &borders.top,
+                                  &borders.left, &borders.bottom,
+                                  &borders.right) != 0) {
+        borders.top = borders.left = borders.bottom = borders.right = 0;
     }
-if (vptr->vid_flags & SIM_VID_IGNORE_VBAR) {
-    r->w = w;
-    r->h = h;
-    r->x = 0;
-    r->y = 0;
-    }
+    SDL_GetWindowPosition (vptr->vid_window, &current.x, &current.y);
+
+    vid_rect_t usable = {bounds.x, bounds.y, bounds.w, bounds.h};
+    vid_fit_t fit = vid_fit_window (w, h, current, borders, usable);
+    int cur_w, cur_h;
+
+    SDL_GetWindowSize (vptr->vid_window, &cur_w, &cur_h);
+    if (cur_w != fit.client.w || cur_h != fit.client.h)
+        SDL_SetWindowSize (vptr->vid_window, fit.client.w, fit.client.h);
+    if (fit.moved)
+        SDL_SetWindowPosition (vptr->vid_window, fit.client.x, fit.client.y);
+    sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev,
+               "Window fit: %dx%d -> %dx%d at (%d,%d), usable %dx%d at (%d,%d)"
+               ", borders t%d l%d b%d r%d\n",
+               w, h, fit.client.w, fit.client.h, fit.client.x, fit.client.y,
+               bounds.w, bounds.h, bounds.x, bounds.y, borders.top,
+               borders.left, borders.bottom, borders.right);
+    return vid_fit_percent (&fit, w);
+}
+
+/* Resize vptr's window to a w x h client area, shrunk to fit its
+   display if necessary, and say so if it was. Returns the client width
+   as a percentage of w. */
+static int vid_resize_window (VID_DISPLAY *vptr, int w, int h)
+{
+    int percent = vid_fit_to_display (vptr, w, h);
+
+    if (percent < 100)
+        sim_printf ("%s: %dx%d window scaled to %d%% to fit the screen\n",
+                    vid_dname (vptr->vid_dev), w, h, percent);
+    return percent;
+}
+
+/* The rectangle, in renderer output pixels, that vptr's frame is drawn
+   into: scaled to fit the output with the frame's aspect ratio, or the
+   whole output for SIM_VID_IGNORE_VBAR. The frame and output sizes
+   differ when the window was shrunk to fit its display, was resized,
+   is fullscreen or is on a HiDPI display. */
+static void vid_stretch (VID_DISPLAY *vptr, SDL_Rect *r)
+{
+    int w, h;
+
+    SDL_GetRendererOutputSize (vptr->vid_renderer, &w, &h);
+    vid_rect_t box = vid_letterbox (vptr->vid_width, vptr->vid_height, w, h,
+                                    (vptr->vid_flags & SIM_VID_IGNORE_VBAR) != 0);
+    r->x = box.x;
+    r->y = box.y;
+    r->w = box.w;
+    r->h = box.h;
+}
+
+/* Give a blending window a frame-sized render target that accumulates
+   the blended frame. The backbuffer cannot do that: GPU renderers leave
+   it undefined after every present. Returns false, and blending falls
+   back to drawing on the backbuffer, if render targets are unsupported
+   or the target cannot be made. */
+static bool vid_ensure_canvas (VID_DISPLAY *vptr)
+{
+    if (vptr->vid_canvas != NULL)
+        return true;
+    if (!SDL_RenderTargetSupported (vptr->vid_renderer))
+        return false;
+    vptr->vid_canvas = SDL_CreateTexture (vptr->vid_renderer,
+                                          SDL_PIXELFORMAT_ARGB8888,
+                                          SDL_TEXTUREACCESS_TARGET,
+                                          vptr->vid_width, vptr->vid_height);
+    if (vptr->vid_canvas == NULL)
+        return false;
+    SDL_SetTextureBlendMode (vptr->vid_canvas, SDL_BLENDMODE_NONE);
+    SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_canvas);
+    SDL_SetRenderDrawColor (vptr->vid_renderer, 0, 0, 0, 255);
+    SDL_RenderClear (vptr->vid_renderer);
+    SDL_SetRenderTarget (vptr->vid_renderer, NULL);
+    return true;
 }
 
 static void vid_update (VID_DISPLAY *vptr)
 {
 SDL_Rect vid_dst;
+SDL_Texture *frame = (vptr->vid_canvas != NULL) ? vptr->vid_canvas : vptr->vid_texture;
 vid_stretch(vptr, &vid_dst);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+/* Filter a frame drawn smaller than its native size, so thin vectors and
+   text survive being shrunk to fit the screen; keep enlarged pixels
+   sharp. */
+SDL_SetTextureScaleMode (frame, ((vid_dst.w < vptr->vid_width) || (vid_dst.h < vptr->vid_height)) ?
+                                SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+#endif
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Video Update Event: \n");
 if (sim_deb)
     fflush (sim_deb);
-if (vptr->vid_blending)
-    SDL_RenderPresent (vptr->vid_renderer);
+if (vptr->vid_blending && (vptr->vid_canvas == NULL))
+    SDL_RenderPresent (vptr->vid_renderer);         /* drawn on the backbuffer */
 else {
     if (SDL_RenderClear (vptr->vid_renderer))
         sim_printf ("%s: Video Update Event: SDL_RenderClear error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    if (SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, NULL, &vid_dst))
+    if (SDL_RenderCopy (vptr->vid_renderer, frame, NULL, &vid_dst))
         sim_printf ("%s: Video Update Event: SDL_RenderCopy error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
     SDL_RenderPresent (vptr->vid_renderer);
     }
@@ -1994,7 +2126,7 @@ sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Cursor Update Event: Previously %s
                             SDL_ShowCursor(-1) ? "visible" : "invisible", visible ? "visible" : "invisible", cursor, vptr->vid_cursor);
 SDL_SetCursor (cursor);
 if ((vptr->vid_window == SDL_GetMouseFocus ()) && visible)
-    SDL_WarpMouseInWindow (NULL, vid_cursor_x, vid_cursor_y);/* sync position */
+    vid_warp_to_native (vptr, vid_cursor_x, vid_cursor_y);/* sync position */
 if ((vptr->vid_cursor != cursor) && (vptr->vid_cursor))
     SDL_FreeCursor (vptr->vid_cursor);
 vptr->vid_cursor = cursor;
@@ -2007,7 +2139,7 @@ static void vid_warp_position (VID_DISPLAY *vptr)
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Mouse Warp Event: Warp to: (%d,%d)\n", vid_cursor_x, vid_cursor_y);
 
 SDL_PumpEvents ();
-SDL_WarpMouseInWindow (NULL, vid_cursor_x, vid_cursor_y);
+vid_warp_to_native (vptr, vid_cursor_x, vid_cursor_y);
 SDL_PumpEvents ();
 }
 
@@ -2027,7 +2159,13 @@ SDL_UnlockMutex (vptr->vid_draw_mutex);
 
 if (vptr->vid_blending) {
     SDL_UpdateTexture(vptr->vid_texture, vid_dst, buf, vid_dst->w*sizeof(*buf));
-    SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, vid_dst, vid_dst);
+    if (vid_ensure_canvas (vptr)) {                 /* blend into the frame */
+        SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_canvas);
+        SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, vid_dst, vid_dst);
+        SDL_SetRenderTarget (vptr->vid_renderer, NULL);
+        }
+    else
+        SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, vid_dst, vid_dst);
     }
 else
     if (SDL_UpdateTexture(vptr->vid_texture, vid_dst, buf, vid_dst->w*sizeof(*buf)))
@@ -2076,12 +2214,16 @@ if (!vptr->vid_texture) {
 
 vptr->vid_format = SDL_AllocFormat (SDL_PIXELFORMAT_ARGB8888);
 
-#ifdef SDL_WINDOW_RESIZABLE
+{
+int percent = vid_resize_window (vptr, vptr->vid_width, vptr->vid_height);
+
 if (vptr->vid_flags & SIM_VID_RESIZABLE) {
     SDL_SetWindowResizable(vptr->vid_window, SDL_TRUE);
-    SDL_RenderSetIntegerScale(vptr->vid_renderer, SDL_TRUE);
+    /* Integer scaling cannot go below 1:1; a shrunk window would clip. */
+    if (percent == 100)
+        SDL_RenderSetIntegerScale(vptr->vid_renderer, SDL_TRUE);
+    }
 }
-#endif
 
 SDL_StopTextInput ();
 
@@ -2148,6 +2290,10 @@ if (vptr->vid_cursor) {
     }
 SDL_DestroyTexture(vptr->vid_texture);
 vptr->vid_texture = NULL;
+if (vptr->vid_canvas != NULL) {
+    SDL_DestroyTexture(vptr->vid_canvas);
+    vptr->vid_canvas = NULL;
+    }
 SDL_DestroyRenderer(vptr->vid_renderer);
 vptr->vid_renderer = NULL;
 SDL_DestroyWindow(vptr->vid_window);
@@ -2341,7 +2487,7 @@ while (vid_active) {
                     switch (event.window.event) {
                         case SDL_WINDOWEVENT_ENTER:
                              if (vptr->vid_flags & SIM_VID_INPUTCAPTURED)
-                                 SDL_WarpMouseInWindow (NULL, vptr->vid_width/2, vptr->vid_height/2);   /* center position */
+                                 vid_warp_to_native (vptr, vptr->vid_width/2, vptr->vid_height/2);   /* center position */
                             break;
                         case SDL_WINDOWEVENT_EXPOSED:
                             vid_update (vptr);
@@ -2427,7 +2573,7 @@ while (vid_active) {
                         event.user.code = 0;    /* Mark as done */
                         }
                     if (event.user.code == EVENT_SIZE) {
-                        SDL_SetWindowSize (vptr->vid_window, vptr->vid_rect.w, vptr->vid_rect.h);
+                        vid_resize_window (vptr, vptr->vid_rect.w, vptr->vid_rect.h);
                         event.user.code = 0;    /* Mark as done */
                         }
                     if (event.user.code == EVENT_LOGICAL) {
@@ -2483,7 +2629,6 @@ int vid_thread (void *arg)
 VID_DISPLAY *vptr = (VID_DISPLAY *)arg;
 int stat;
 
-SDL_SetHint (SDL_HINT_RENDER_DRIVER, "software");
 #if defined (SDL_HINT_VIDEO_ALLOW_SCREENSAVER)
 /* If this hint is defined, the default is to disable the screen saver.
     We want to leave the screen saver enabled. */
@@ -2843,6 +2988,40 @@ while (_show_stat == -1)
 return _show_stat;
 }
 
+/* Read vptr's frame, at its native size, as ARGB8888 pixels. The frame
+   is drawn into a frame-sized render target and read from there: the
+   window's backbuffer is scaled whenever the window is, and GPU
+   renderers leave it undefined after a present. Without render target
+   support, falls back to reading the backbuffer. Returns 0 on success
+   or a negative SDL error code. */
+static int vid_read_frame (VID_DISPLAY *vptr, void *pixels, int pitch)
+{
+    SDL_Renderer *r = vptr->vid_renderer;
+    SDL_Texture *target = vptr->vid_canvas;
+    int stat;
+
+    if (target == NULL && SDL_RenderTargetSupported (r)) {
+        target = SDL_CreateTexture (r, SDL_PIXELFORMAT_ARGB8888,
+                                    SDL_TEXTUREACCESS_TARGET,
+                                    vptr->vid_width, vptr->vid_height);
+        if (target != NULL) {
+            SDL_SetRenderTarget (r, target);
+            SDL_RenderClear (r);
+            SDL_RenderCopy (r, vptr->vid_texture, NULL, NULL);
+            }
+        }
+    else if (target != NULL)
+        SDL_SetRenderTarget (r, target);
+    stat = SDL_RenderReadPixels (r, NULL, SDL_PIXELFORMAT_ARGB8888, pixels,
+                                 pitch);
+    if (target != NULL) {
+        SDL_SetRenderTarget (r, NULL);
+        if (target != vptr->vid_canvas)
+            SDL_DestroyTexture (target);
+        }
+    return stat;
+}
+
 static t_stat _vid_screenshot (VID_DISPLAY *vptr, const char *filename)
 {
 int stat;
@@ -2872,8 +3051,7 @@ if (!fullname)
         free(fullname);
         return SCPE_MEM;
         }
-    if (SDL_RenderReadPixels(vptr->vid_renderer, NULL, SDL_PIXELFORMAT_ARGB8888,
-                             sshot->pixels, sshot->pitch) != 0) {
+    if (vid_read_frame (vptr, sshot->pixels, sshot->pitch) != 0) {
         SDL_FreeSurface(sshot);
         sim_printf ("Error creating screenshot: %s\n", SDL_GetError());
         free(fullname);
@@ -2990,6 +3168,94 @@ _screenshot_stat = -1;
 _screenshot_filename = filename;
 vid_screenshot_event ();
 return _screenshot_stat;
+}
+
+/* Pattern pixel for the window probe: distinct for every (x, y) of a
+   frame up to 4096 pixels on a side, fully opaque. */
+static uint32_t probe_pixel (int x, int y)
+{
+    return 0xff000000u | ((uint32_t)(y & 0xfff) << 12) | (uint32_t)(x & 0xfff);
+}
+
+t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
+                                   int flags, int alpha_mode,
+                                   sim_video_fit_probe *probe)
+{
+    static VID_DISPLAY vptr_probe;
+    VID_DISPLAY *vptr = &vptr_probe;
+    size_t count = (size_t)width * height;
+    uint32_t *frame, *readback;
+    int32_t x, y;
+
+    memset (vptr, 0, sizeof (*vptr));
+    memset (probe, 0, sizeof (*probe));
+    strlcpy (vptr->vid_title, "probe", sizeof (vptr->vid_title));
+    vptr->vid_flags = flags;
+    vptr->vid_width = (int32_t)width;
+    vptr->vid_height = (int32_t)height;
+    if (!vid_new_window (vptr))
+        return SCPE_OPENERR;
+    if (vid_set_alpha_mode (vptr, alpha_mode) != SCPE_OK) {
+        vid_destroy (vptr);
+        return SCPE_ARG;
+        }
+
+    SDL_GetWindowSize (vptr->vid_window, &probe->window_w, &probe->window_h);
+    probe->percent = (int)((int64_t)probe->window_w * 100 / width);
+    x = probe->window_w / 2;
+    y = probe->window_h / 2;
+    vid_mouse_to_native (vptr, &x, &y);
+    probe->center_x = x;
+    probe->center_y = y;
+
+    /* Draw a pattern, show it scaled, then read the frame back. */
+    frame = (uint32_t *)malloc (count * sizeof (*frame));
+    readback = (uint32_t *)calloc (count, sizeof (*readback));
+    if (frame != NULL && readback != NULL) {
+        for (y = 0; y < (int32_t)height; y++)
+            for (x = 0; x < (int32_t)width; x++)
+                frame[(size_t)y * width + x] = probe_pixel (x, y);
+        if (vptr->vid_blending) {
+            /* Draw in two halves, as a simulator would, through the
+               draw-region handler that owns (and frees) the copies. */
+            int32_t half = (int32_t)height / 2;
+            for (y = 0; y < (int32_t)height; y += half) {
+                int32_t rows = (y == 0) ? half : (int32_t)height - half;
+                SDL_UserEvent ev;
+                SDL_Rect *dst = (SDL_Rect *)malloc (sizeof (*dst));
+                uint32_t *part = (uint32_t *)malloc ((size_t)rows * width *
+                                                     sizeof (*part));
+                if (dst == NULL || part == NULL) {
+                    free (dst);
+                    free (part);
+                    break;
+                    }
+                dst->x = 0;
+                dst->y = y;
+                dst->w = (int)width;
+                dst->h = rows;
+                memcpy (part, &frame[(size_t)y * width],
+                        (size_t)rows * width * sizeof (*part));
+                memset (&ev, 0, sizeof (ev));
+                ev.data1 = dst;
+                ev.data2 = part;
+                vid_draw_region (vptr, &ev);
+                }
+            probe->has_canvas = vptr->vid_canvas != NULL;
+            }
+        else
+            SDL_UpdateTexture (vptr->vid_texture, NULL, frame,
+                               (int)(width * sizeof (*frame)));
+        vid_update (vptr);
+        probe->frame_read =
+            vid_read_frame (vptr, readback,
+                            (int)(width * sizeof (*readback))) == 0 &&
+            memcmp (frame, readback, count * sizeof (*frame)) == 0;
+        }
+    free (frame);
+    free (readback);
+    vid_destroy (vptr);
+    return SCPE_OK;
 }
 
 void vid_screenshot_event (void)

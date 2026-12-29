@@ -55,6 +55,25 @@ t_stat sim_video_test_screenshot_displays(const char *filename);
 /* Exercise the screenshot event handler without the SDL event queue. */
 t_stat sim_video_test_screenshot_event(const char *filename);
 
+/* What sim_video_test_probe_window() measured. */
+typedef struct {
+    int window_w, window_h; /* client size after fitting to the display */
+    int percent;            /* client width as a percentage of native */
+    int center_x, center_y; /* frame pixel under the window's center */
+    bool frame_read;        /* the frame read back at native size intact */
+    bool has_canvas;        /* blending drew into a render target */
+} sim_video_fit_probe;
+
+/* Open a width x height window on the calling thread, which must have
+   initialized the SDL video subsystem, set its alpha mode (SIM_ALPHA_*),
+   draw a test pattern, measure it and close it again. Exercises window
+   fitting, mouse mapping, blended drawing and frame readback without the
+   SDL event loop. Returns SCPE_OK, SCPE_OPENERR if no window could be
+   made, or SCPE_ARG for a bad alpha mode. */
+t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
+                                   int flags, int alpha_mode,
+                                   sim_video_fit_probe *probe);
+
 /* Exercise controller setup and cleanup without opening a real video window. */
 void sim_video_test_setup_gamepad_controllers(DEVICE *dev);
 void sim_video_test_cleanup_gamepad_controllers(void);

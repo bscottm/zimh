@@ -334,6 +334,126 @@ static void test_screenshot_direct_path_reports_no_display(void **state)
                      SCPE_UDIS | SCPE_NOMESSAGE);
 }
 
+/* Start SDL video with the dummy driver, whose one display is 1024x768
+   with no task bar and no window decorations. */
+static int setup_dummy_video(void **state)
+{
+    (void)state;
+
+    use_dummy_sdl_drivers();
+    return SDL_InitSubSystem(SDL_INIT_VIDEO) == 0 ? 0 : -1;
+}
+
+static int teardown_dummy_video(void **state)
+{
+    (void)state;
+
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return 0;
+}
+
+static void test_window_that_fits_keeps_native_size(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    assert_int_equal(sim_video_test_probe_window(640, 480, 0, SIM_ALPHA_NONE,
+                                                 &probe),
+                     SCPE_OK);
+    assert_int_equal(probe.window_w, 640);
+    assert_int_equal(probe.window_h, 480);
+    assert_int_equal(probe.percent, 100);
+    assert_int_equal(probe.center_x, 320);
+    assert_int_equal(probe.center_y, 240);
+    assert_true(probe.frame_read);
+}
+
+static void test_tall_window_shrinks_to_fit_display(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    /* The IMLAC case: a 1024x1024 frame on a 768-pixel-tall screen. */
+    assert_int_equal(sim_video_test_probe_window(1024, 1024, 0, SIM_ALPHA_NONE,
+                                                 &probe),
+                     SCPE_OK);
+    assert_int_equal(probe.window_w, 768);
+    assert_int_equal(probe.window_h, 768);
+    assert_int_equal(probe.percent, 75);
+    /* The mouse at the window's center is at the frame's center. */
+    assert_int_equal(probe.center_x, 512);
+    assert_int_equal(probe.center_y, 512);
+    /* Screenshots still capture the whole frame at native size. */
+    assert_true(probe.frame_read);
+}
+
+static void test_wide_frame_shrinks_with_its_aspect_ratio(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    /* VR48-like 1152x1024: height-limited to 864x768. */
+    assert_int_equal(sim_video_test_probe_window(1152, 1024, 0, SIM_ALPHA_NONE,
+                                                 &probe),
+                     SCPE_OK);
+    assert_int_equal(probe.window_w, 864);
+    assert_int_equal(probe.window_h, 768);
+    assert_int_equal(probe.percent, 75);
+    assert_int_equal(probe.center_x, 576);
+    assert_int_equal(probe.center_y, 512);
+    assert_true(probe.frame_read);
+}
+
+static void test_shrunk_resizable_window_still_fits(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    assert_int_equal(sim_video_test_probe_window(2048, 768,
+                                                 SIM_VID_RESIZABLE,
+                                                 SIM_ALPHA_NONE, &probe),
+                     SCPE_OK);
+    assert_int_equal(probe.window_w, 1024);
+    assert_int_equal(probe.window_h, 384);
+    /* At 2:1, window point 512 covers pixels 1024-1025; its center is
+       the left edge of 1025. */
+    assert_int_equal(probe.center_x, 1025);
+    assert_int_equal(probe.center_y, 385);
+    assert_true(probe.frame_read);
+}
+
+static void test_blended_frame_accumulates_in_render_target(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    /* The PDP-10 color scope blends regions into the frame. GPU renderers
+       discard the backbuffer on present, so the blended frame must live
+       in a render target; drawn in two halves, it must read back whole,
+       even with the window shrunk. */
+    assert_int_equal(sim_video_test_probe_window(1024, 1024, 0,
+                                                 SIM_ALPHA_BLEND, &probe),
+                     SCPE_OK);
+    assert_true(probe.has_canvas);
+    assert_int_equal(probe.window_h, 768);
+    assert_true(probe.frame_read);
+}
+
+static void test_bad_alpha_mode_is_rejected(void **state)
+{
+    sim_video_fit_probe probe;
+
+    (void)state;
+
+    assert_int_equal(sim_video_test_probe_window(64, 64, 0, 0, &probe),
+                     SCPE_ARG);
+}
+
 static void dummy_gamepad_callback(int control, int value, int state)
 {
     (void)control;
@@ -609,6 +729,24 @@ int main(int argc, char *argv[])
             teardown_video_window),
         cmocka_unit_test_teardown(test_screenshot_direct_path_reports_no_display,
                                   teardown_video_window),
+        cmocka_unit_test_setup_teardown(test_window_that_fits_keeps_native_size,
+                                        setup_dummy_video,
+                                        teardown_dummy_video),
+        cmocka_unit_test_setup_teardown(test_tall_window_shrinks_to_fit_display,
+                                        setup_dummy_video,
+                                        teardown_dummy_video),
+        cmocka_unit_test_setup_teardown(
+            test_wide_frame_shrinks_with_its_aspect_ratio, setup_dummy_video,
+            teardown_dummy_video),
+        cmocka_unit_test_setup_teardown(test_shrunk_resizable_window_still_fits,
+                                        setup_dummy_video,
+                                        teardown_dummy_video),
+        cmocka_unit_test_setup_teardown(
+            test_blended_frame_accumulates_in_render_target, setup_dummy_video,
+            teardown_dummy_video),
+        cmocka_unit_test_setup_teardown(test_bad_alpha_mode_is_rejected,
+                                        setup_dummy_video,
+                                        teardown_dummy_video),
         cmocka_unit_test_teardown(test_gamepad_callbacks_register_before_open,
                                   teardown_gamepad_callbacks),
         cmocka_unit_test_teardown(test_gamepad_callbacks_unregister,
