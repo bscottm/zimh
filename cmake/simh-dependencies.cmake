@@ -42,6 +42,22 @@ target_link_libraries(simh_network PRIVATE
     aio_support
 )
 
+# simvideo: the simulator-independent video layer (projects/VIDEO_MIGRATION.md).
+# It must not depend on simulator word sizes (USE_INT64/USE_ADDR64), so one
+# library serves every video simulator. Its pure geometry code has no SDL
+# dependency and is built in every configuration so its tests always run.
+add_library(simvideo STATIC
+    ${SIMH_SIMVIDEO_ROOT}/video_geometry.c
+)
+
+target_include_directories(simvideo PUBLIC
+    "${SIMH_SOURCE_ROOT}"
+)
+
+target_link_libraries(simvideo PRIVATE
+    sanitizer_options
+)
+
 # =============================================================================
 # Function: find_vcpkg_pkgconfig_target
 # Description: Safely extracts multi-config Release/Debug paths from vcpkg's
@@ -287,6 +303,7 @@ if(WITH_VIDEO)
         endif ()
 
         target_link_libraries(simh_video INTERFACE
+            simvideo
             # Prefer static on Windows if it exists; otherwise default to shared/standard everywhere else
             $<IF:$<AND:$<BOOL:${WIN32}>,$<TARGET_EXISTS:SDL2::SDL2-static>>,SDL2::SDL2-static,SDL2::SDL2>
             $<IF:$<AND:$<BOOL:${WIN32}>,$<TARGET_EXISTS:SDL2_ttf::SDL2_ttf-static>>,SDL2_ttf::SDL2_ttf-static,SDL2_ttf::SDL2_ttf>
