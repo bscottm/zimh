@@ -210,13 +210,17 @@ Pinned down by `tests/unit/src/components/display/test_display.c`:
       `display_repaint()` draw `colors[..][ttl - 1]`, `display_age()`
       draws `colors[..][--ttl]`. The first aging step redraws the plot
       color, and a repaint shows points one step dimmer than their last
-      aging draw. Now age a is always `colors[..][NTTL - 1 - a]`.
+      aging draw. Stage 7 first made age a `colors[..][NTTL - 1 - a]`,
+      then restored the newest color for two steps on purpose (see the
+      stage 7 flicker fixes): it is what kept once-per-step refreshes
+      solid. Repaints and aging now agree (`AGE_SHADE()`).
 - [ ] A failed `display_init()` (unknown type or `ws_init` failure)
       disables the display for the life of the process (`init_failed`
       is never cleared).
-- [ ] The "brighten if recently drawn" experiment makes repeated plots
-      of one point at a fixed level alternate between that level and
-      the next one up.
+- [x] (stage 7) The "brighten if recently drawn" experiment makes
+      repeated plots of one point at a fixed level alternate between
+      that level and the next one up. Now a brightened point stays
+      brightened.
 - [ ] `display_point()` does not range-check `level`; an out-of-range
       level indexes past the color table.
 - [x] (stage 7) `refresh_elapsed` counts `display_age()` calls, not
@@ -560,12 +564,31 @@ see their own thread and an 8 MB stack; the loop thread does not).
       polls. `display_is_blank()` compares the clock with the latest
       plot's step.
 
-Kept on purpose: the "brighten if recently drawn" experiment and its
-alternation (pinned by a test), and the global `init_failed`.
+Kept on purpose: the "brighten if recently drawn" experiment (made
+stable, below) and the global `init_failed`.
 
-Tests (`unit-display`, rewritten, 50 tests): stamp packing, step age
+Flicker fixes, found by running the VT11 Lunar Lander and Imlac SSV
+against ITS with temporary frame statistics and screen captures:
+
+- [x] The brighten experiment alternated a refreshed point between
+      level L and L+1. The old code synced the window to the simulator
+      thread, which always sampled the same phase; `display_frame()`
+      samples at arbitrary moments and showed a random mix (VT11
+      flicker), and every plot changed its stamp (38M stamp writes a
+      second on Lunar Lander). A point brightened from L now stays at
+      L+1: 2.1M writes a second, about one per lit pixel per step.
+- [x] With only age 0 at full brightness, a display refreshed once per
+      step pulsed as a whole: an Imlac syncs to 40 Hz, the same 25 ms
+      as the P31 step, and the two drift, so 4 to 9 frames a second
+      showed the whole screen one level (about 84%) dimmer. A new point
+      now holds full brightness for ages 0 and 1 (`AGE_SHADE()`), as the
+      old delta queue did by accident, and lives `NTTL` steps.
+
+Tests (`unit-display`, rewritten, 54 tests): stamp packing, step age
 wraparound and future stamps, the clock in simulated microseconds and
-its wrap, one color per step for the whole lifetime, tiles drawn only
+its wrap, the age-to-color mapping for the whole lifetime, a stable
+brightened point, lines clipped at every edge and stepped in pixels at
+half resolution, tiles drawn only
 when changed, swap removal across three tiles going dark in turn, edge
 tiles clipped (LINC 512x511), a frozen clock, repaint, stamp clearing,
 close ordering, and a two-thread stress test (plotting races at least
@@ -590,6 +613,20 @@ Not done here: `test.c` (not built) still calls `ws_display_point()`.
       (window manager close) may leave `sim_ws.c` and `display.c`
       believing it is open (the old "BUGS" note in `sim_ws.c`). Needs a
       test.
+- [ ] Imlac: `crt_reset()` treats the power-up reset (`-P`) like a
+      disabled CRT, so it closes the display and cancels the CRT unit.
+      After startup, a plain `go` (no `reset` or `run`) never calls
+      `display_age()`: the display initializes lazily on the first
+      plot, but nothing ever fades.
+- [x] Imlac: drawing vectors is slow. A display list that redraws a
+      box with diagonals continuously (no sync) runs the simulator at
+      about 0.15x real time, at about 35M single-point plots a second.
+      `display_line()` plotted every point through `display_point()`.
+      Now it scales the ends once, reads the step clock once and stamps
+      each pixel directly (`stamp_pixel()`), checking pixels against
+      the display only when an end is off it: about 1.4x faster on that
+      box. The rest is one store per pixel; `GPU_VECTORS.md` describes
+      drawing segments instead.
 
 - [ ] `src/include/sim_platform.h:16` defines `WINDOWS_LEAN_AND_MEAN`;
       Windows expects `WIN32_LEAN_AND_MEAN`, so it has no effect.
