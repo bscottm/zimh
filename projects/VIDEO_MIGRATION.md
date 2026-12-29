@@ -103,55 +103,55 @@ Line numbers refer to the 1bd72e77 version of each file.
 
 ### sim_video.c
 
-- [ ] Lines 924/929: `!retval == SDL_FALSE` precedence error. The
+- [x] (not ported) Lines 924/929: `!retval == SDL_FALSE` precedence error. The
       `sdl_initialized_cond` condvar and mutex are never created, so
       `do_deferred_initialization` spins on `SDL_CondWait(NULL)`.
-- [ ] Condvar waits have no predicate loop; spurious wakeups are not
+- [x] (stage 2) Condvar waits have no predicate loop; spurious wakeups are not
       handled.
-- [ ] `pixelplane` is written by the simulator thread and memcpy'd by
+- [x] (stage 3) `pixelplane` is written by the simulator thread and memcpy'd by
       the SDL thread with no lock; `draw_mutex` is never taken there
       despite the header comment.
-- [ ] Texture upload memcpy ignores the locked texture pitch
+- [x] (stage 3) Texture upload memcpy ignores the locked texture pitch
       (`blit_pitch`).
-- [ ] Entire frame copied every vsync even when nothing changed.
-- [ ] Frame loop busy-spins when less than 1 ms remains.
-- [ ] `vid_draw_window` rejects partially off-screen rectangles
+- [x] (stage 3) Entire frame copied every vsync even when nothing changed.
+- [x] (stage 3) Frame loop busy-spins when less than 1 ms remains.
+- [x] (stage 3) `vid_draw_window` rejects partially off-screen rectangles
       instead of clipping (breaks `kx10_dpy.c:588`, which draws at
       `x-3, 511-y-3`).
-- [ ] `simh_close_event` frees `pixelplane` while `vid_draw*` may
+- [x] (stage 3) `simh_close_event` frees `pixelplane` while `vid_draw*` may
       still be writing to it.
-- [ ] Audio-device failure is fatal (`--retval` leads to `exit(1)`);
+- [x] (stage 4) Audio-device failure is fatal (`--retval` leads to `exit(1)`);
       `actualSpec` is uninitialized on the old-SDL path.
-- [ ] Audio callback `BEEP_IDLE` case loops forever with
+- [x] (stage 4) Audio callback `BEEP_IDLE` case loops forever with
       `filled == 0`; `sim_debug(... vid_first() ...)` in the callback
       trips `ASSURE` with no open display.
-- [ ] `vid_set_beep_duration` frees `beep_data` while the audio
+- [x] (stage 4) `vid_set_beep_duration` frees `beep_data` while the audio
       callback may be using it.
-- [ ] Deferred init calls `vid_beep_setup(BEEP_LONG)`, overriding a
+- [x] (stage 4) Deferred init calls `vid_beep_setup(BEEP_LONG)`, overriding a
       device's earlier `vid_set_beep_duration` (the PDP-11 VT's
       `BEEP_SHORT` in `vt_reset` is lost). Make duration per device.
-- [ ] Error paths call `SDL_Quit()` from the simulator thread (1909,
+- [x] (stage 2) Error paths call `SDL_Quit()` from the simulator thread (1909,
       1918, 2774).
-- [ ] `vid_create_window` failure closes `vid_first` instead of the
+- [x] (stage 2) `vid_create_window` failure closes `vid_first` instead of the
       window being opened.
-- [ ] Screenshot condvar/mutex are leaked.
-- [ ] `preserve_aspect()` passes `(h, aspect_w)` to
+- [x] (stage 2) Screenshot condvar/mutex are leaked.
+- [x] (stage 1) `preserve_aspect()` passes `(h, aspect_w)` to
       `SDL_SetWindowSize(window, w, h)`: arguments swapped. It also
       compares renderer output size (pixels) with window size (points),
       which differ on HiDPI displays.
-- [ ] `rescale_window()` ignores `usable.x`/`usable.y` (taskbar or
+- [x] (stage 1) `rescale_window()` ignores `usable.x`/`usable.y` (taskbar or
       menu bar at top/left, secondary monitors), subtracts only the
       left border from the width, and never checks the right/bottom
       edges after moving the window. Message says "2.0.22" but the
       check is for 2.0.12.
-- [ ] `SDL_QUIT` handler reads `event.user.windowID`; quit events have
+- [x] (stage 2) `SDL_QUIT` handler reads `event.user.windowID`; quit events have
       no window ID (reads another union member).
-- [ ] Event loop drains events only when a frame is due, adding up to
+- [x] (stage 3) Event loop drains events only when a frame is due, adding up to
       a frame of input latency.
-- [ ] After a stall (window drag, debugger), `next_frame_time` is only
+- [x] (stage 3) After a stall (window drag, debugger), `next_frame_time` is only
       advanced by one increment per frame, so the loop renders a burst
       of catch-up frames. Resynchronize to "now" instead.
-- [ ] Startup opens every game controller/joystick and discards the
+- [x] (kept ZIMH's) Startup opens every game controller/joystick and discards the
       handles. ZIMH's callback-managed, unit-tested gamepad code is
       ahead of the branch here; keep ZIMH's.
 - [ ] `display.c` `poll_for_events()` handles one mouse event and one
@@ -298,9 +298,9 @@ Known limits, for later stages:
 - Warps go to the window with mouse focus (`SDL_WarpMouseInWindow(NULL,
   ...)`) but map through the calling window's geometry; correct for one
   window, as before.
-- Render targets are lost on a Direct3D device reset
-  (`SDL_RENDER_TARGETS_RESET`); a blended frame then restarts black.
-- `vid_format` (`SDL_AllocFormat`) is never freed in `vid_destroy()`.
+- ~~Render targets are lost on a Direct3D device reset~~ (stage 3:
+  blending moved to the frame buffer; no render target remains).
+- ~~`vid_format` is never freed~~ (stage 3: `vid_format` is gone).
 
 ### Stage 2: SDL Event Loop on the Main Thread
 
@@ -351,32 +351,100 @@ Bugs found and fixed on the way:
 
 Known limits, for later stages:
 
-- `vid_open_window` links the window list on the simulator thread
-  while the loop walks it (an old race; stage 3 should move list
-  updates onto the loop thread).
-- `SDL_CreateCursor` still runs on the simulator thread.
+- ~~`vid_open_window` links the window list on the simulator thread~~
+  (stage 3: list updates happen on the loop thread).
+- ~~`SDL_CreateCursor` still runs on the simulator thread~~ (stage 3).
 - Only Windows was tested here; the main loop on Linux and macOS needs
   a run on those hosts.
 - The X11 refit on `SDL_WINDOWEVENT_SHOWN` (stage 1) is not done yet.
 
 ### Stage 3: Pixel Buffer and Frame Loop
 
-- [ ] Persistent per-window pixel buffer with a lock or double buffer
-      and dirty rectangles; honor texture pitch; clip partial
-      rectangles; safe teardown on close.
-- [ ] Frame loop sleeps to the next frame and presents only when
-      something changed.
-- [ ] Per-display render callback on the SDL thread plus a step-clock
-      event. Initially `display.c` runs its existing aging pass through
-      it; stage 7 replaces that without touching `src/simvideo/`.
+- [x] Each window has a persistent ARGB8888 frame buffer
+      (`vid_pixels`) guarded by `vid_draw_mutex`. `vid_draw_window()`
+      writes straight into it: clipped to the frame
+      (`vid_clip_draw()`), blended in software for alpha modes
+      (`vid_blend_pixel()`, SDL's formulas, rounding down so repeated
+      fades reach black), and added to one dirty rectangle. No per-draw
+      allocation or event remains, and the old "merge into the
+      unprocessed draw" hack is gone. Pure code and tests in
+      `src/simvideo/video_pixels.c`.
+- [x] Because blending happens in the frame buffer, the stage 1 render
+      target canvas is gone, and screenshots copy the frame buffer
+      instead of reading the GPU back. The texture is uploaded with the
+      frame's own pitch, dirty rectangle only, at present time.
+- [x] The loop sleeps (`SDL_WaitEventTimeout`) until the earliest
+      deadline and presents a refreshed window at once, or at most once
+      per 16 ms frame however often it is refreshed. A draw without a
+      refresh is not presented (as before). Pure pacing and clock code
+      and tests in `src/simvideo/video_frame.c`; a stalled clock
+      resynchronizes instead of bursting.
+- [x] `vid_set_frame_callback(vptr, period_ms, fn, arg)`: a per-window
+      callback on the SDL thread, run on its own step clock; what it
+      draws is presented without a refresh. It may close its window.
+- [x] Safe teardown: the frame buffer is freed under the draw mutex,
+      so a late draw finds it gone and is ignored.
+- [x] Also moved onto the SDL thread: window list updates (linking on
+      open, `vid_close_all()` walks the list there) and
+      `SDL_CreateCursor()` (simulator threads post a copy of the cursor
+      bits). Colors map arithmetically (frames are always ARGB8888), so
+      `vid_map_rgb()` works with no window open and `vid_format` (and
+      its leak) is gone.
+- [ ] Deviation: `display.c` does **not** run its aging pass through
+      the frame callback yet. Its delta queue is touched by the
+      simulator thread on every `display_point()`, so running
+      `display_age()` on the SDL thread would need a lock around a data
+      structure that stage 7 deletes. Stage 7 builds the tile design on
+      the callback instead (the simulator thread only stamps pixels and
+      sets dirty bits; the step clock ages tiles on the SDL thread).
+
+Tests: `unit-video-pixels` (19), `unit-video-frame` (7), and in
+`unit-sim-video-sdl`: refresh-only presents, refresh-storm pacing,
+clipping, blending, colors without a window, the frame callback (clock,
+thread, unasked present, removal, closing its own window), close-all,
+cursor copying, and the probe now presents between two half-frame draws
+and reads the texture back from the GPU to prove partial uploads land
+at the right place. Mutation checks (upload without the dirty offset,
+no pacing, no clip offset, no blending, no present after a callback)
+each fail at least one test.
 
 ### Stage 4: Asynchronous Beep
 
-- [ ] `video_beep.c` state machine (idle, start, tone, gap, done) as
-      pure logic, tested sample by sample; per-device duration
-      (`BEEP_SHORT`/`BEEP_MEDIUM`/`BEEP_LONG`); thin SDL audio adapter.
-- [ ] `vid_set_beep_duration(BEEP_SHORT)` in
+- [x] `src/simvideo/video_beep.c`: state machine (idle, start, tone,
+      gap, done) as pure logic, tested sample by sample
+      (`unit-video-beep`, 11 tests): buffer boundaries, beeps queued
+      during a tone or gap play after a 75 ms gap, a cap of 8 queued
+      beeps, a beep in DONE restarts at once.
+- [x] SDL adapter: the audio device opens on the first beep (not at
+      startup, as before), with `SDL_OpenAudioDevice`; failure only
+      disables the beep. The SDL thread requests beeps under the device
+      lock and pauses the device once the machine is idle. `vid_beep()`
+      returns at once; it used to block the simulator for the beep's
+      duration plus 100 ms.
+- [x] `vid_set_beep_duration()` (`BEEP_SHORT`/`MEDIUM`/`LONG`, 90/195/400
+      ms) takes effect on the next beep that starts from silence; the
+      tone is never freed while playing. One duration per process (a
+      simulator has one bell), not per device.
+- [x] `vid_set_beep_duration(BEEP_SHORT)` in
       `simulators/PDP11/pdp11_vt.c` `vt_reset`.
+- [x] The tone is a true 330 Hz sine. The old code computed
+      `sin(i * pi * 660 / rate)`, which is also 330 Hz but only by a
+      factor-of-two slip in the formula.
+
+Tests in `unit-sim-video-sdl` (the dummy audio driver consumes samples):
+two beeps return in under 200 ms and play out, and a new duration
+changes the tone's length.
+
+Known limits, for later stages:
+
+- One bounding dirty rectangle per window: two small draws in opposite
+  corners upload the whole frame between them. Stage 7's tiles replace
+  it.
+- A thread drawing into a window while another thread closes it can
+  still race on the draw mutex itself. All simulators draw and close
+  from the simulator thread.
+- `vid_beep()` with no event loop (the BESM6 hack outside Windows)
+  plays, but nothing pauses the audio device afterwards.
 
 ### Stage 5: Display Library Cleanup
 
