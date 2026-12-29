@@ -796,13 +796,27 @@ intensify(int x,            /* 0..xpixels */
     now = atomic_load_explicit(&now_step, memory_order_relaxed);
     old = atomic_load_explicit(sp, memory_order_relaxed);
 
-    /* EXP: doesn't work... yet */
-    /* if "recently" drawn, same or brighter, same color, make even brighter */
+    /*
+     * A point plotted again "recently" (within 7 steps, the old TTL >=
+     * 2/3 of MAXTTL), in the same color and at the same or a brighter
+     * level, is drawn one level brighter.
+     *
+     * A point already brightened from this level (stored level == level
+     * + 1) also stays brightened. The original rule bumped only when the
+     * new level was >= the stored one, so a point refreshed at level L
+     * alternated L, L+1, L, L+1 on every refresh. The old code synced the
+     * window to the simulator thread, which always sampled the same phase
+     * of that cycle and hid it. display_frame() samples at arbitrary
+     * moments, so it showed a random mix of the two levels, visible as
+     * flicker on the VT11, and every plot changed its stamp and dirtied
+     * its tile. With this rule a refreshed point settles at L+1 and its
+     * stamp changes only once per step.
+     */
     if (old != 0 &&
         step_age(now, STAMP_STEP(old)) <= MAXTTL - MAXTTL*2/3 &&
-        level >= (int)STAMP_LEVEL(old) &&
         (int)STAMP_COLOR(old) == color &&
-        level < MAXLEVEL)
+        level < MAXLEVEL &&
+        (level >= (int)STAMP_LEVEL(old) || (int)STAMP_LEVEL(old) == level + 1))
         level++;
 
     /*

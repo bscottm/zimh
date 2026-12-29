@@ -579,7 +579,7 @@ static void test_replot_restarts_decay_from_newest_age(void **state)
     (void)state;
 
     /* Old enough (8 steps) that the re-plot is not brightened; see
-       test_recent_replot_alternates_brightness. */
+       test_recent_replot_stays_brightened. */
     display_point(50, 60, 4, 0);
     display_age(8 * VR17_STEP_US, 0);
     run_frame();
@@ -591,25 +591,51 @@ static void test_replot_restarts_decay_from_newest_age(void **state)
     assert_int_equal(pixel_at(50, 60), colors[0][4][NTTL - 1]);
 }
 
-static void test_recent_replot_alternates_brightness(void **state)
+static void test_recent_replot_stays_brightened(void **state)
 {
     (void)state;
 
-    /* The "brighten if recently drawn" experiment: a recent point at the
-       same level is bumped one level; the next plot at the original level
-       is dimmer than the stored level, so it is not bumped and is drawn
-       at the original level. */
+    /* The "brighten if recently drawn" rule: a recent point at the same
+       level is bumped one level, and later plots at the original level
+       keep it there instead of alternating (which flickered). */
     int drawn[4];
     for (int i = 0; i < 4; i++) {
         display_point(9, 9, 3, 0);
         drawn[i] = STAMP_LEVEL(stamp_at(9, 9));
-        run_frame();
+        assert_int_equal(run_frame(), i < 2 ? 1 : 0); /* stable: nothing to redraw */
         assert_int_equal(pixel_at(9, 9), colors[0][drawn[i]][NTTL - 1]);
     }
     assert_int_equal(drawn[0], 3);
     assert_int_equal(drawn[1], 4);
-    assert_int_equal(drawn[2], 3);
+    assert_int_equal(drawn[2], 4);
     assert_int_equal(drawn[3], 4);
+
+    /* A brighter beam over a recent point is bumped above its own level. */
+    display_point(40, 40, 3, 0);
+    display_point(40, 40, 5, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(40, 40)), 6);
+
+    /* A beam two levels dimmer is not bumped: it dims the point. */
+    display_point(50, 50, 5, 0);
+    display_point(50, 50, 3, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(50, 50)), 3);
+
+    /* No bump past the brightest level. */
+    display_point(60, 60, MAXLEVEL, 0);
+    display_point(60, 60, MAXLEVEL, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(60, 60)), MAXLEVEL);
+
+    /* A different color is not bumped. */
+    display_point(70, 70, 3, 0);
+    display_point(70, 70, 3, 1);
+    assert_int_equal(STAMP_LEVEL(stamp_at(70, 70)), 3);
+
+    /* A brightened point that is no longer recent is not kept bright. */
+    display_point(80, 80, 3, 0);
+    display_point(80, 80, 3, 0);
+    display_age(8 * VR17_STEP_US, 0);
+    display_point(80, 80, 3, 0);
+    assert_int_equal(STAMP_LEVEL(stamp_at(80, 80)), 3);
 
     /* "Recent" is up to 7 steps old (the old TTL >= 2/3 of MAXTTL). */
     display_point(20, 20, 3, 0);
@@ -1248,7 +1274,7 @@ int main(void)
         DISPLAY_TEST(test_points_age_together_on_the_step_clock),
         DISPLAY_TEST(test_one_age_call_can_pass_several_steps),
         DISPLAY_TEST(test_replot_restarts_decay_from_newest_age),
-        DISPLAY_TEST(test_recent_replot_alternates_brightness),
+        DISPLAY_TEST(test_recent_replot_stays_brightened),
         DISPLAY_TEST(test_identical_replot_draws_nothing),
         DISPLAY_TEST(test_dim_replot_overwrites_bright_point),
         DISPLAY_TEST(test_points_off_screen_are_ignored),
