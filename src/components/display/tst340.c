@@ -2,8 +2,8 @@
  * debug output, no display:
  * cc -g -o tst340 tst340.c type340.c -DTY340_NODISPLAY -DDEBUG_TY340
  *
- * w/ display:
- * cc -g -o tst340 tst340.c type340.c display.c x11.c -lm -lX11 -lXt
+ * The build with a display used the X11 backend, since removed; see
+ * README.
  */
 
 // possible source of test code
