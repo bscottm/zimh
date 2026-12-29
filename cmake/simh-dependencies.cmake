@@ -47,7 +47,10 @@ target_link_libraries(simh_network PRIVATE
 # library serves every video simulator. Its pure geometry code has no SDL
 # dependency and is built in every configuration so its tests always run.
 add_library(simvideo STATIC
+    ${SIMH_SIMVIDEO_ROOT}/video_beep.c
+    ${SIMH_SIMVIDEO_ROOT}/video_frame.c
     ${SIMH_SIMVIDEO_ROOT}/video_geometry.c
+    ${SIMH_SIMVIDEO_ROOT}/video_pixels.c
 )
 
 target_include_directories(simvideo PUBLIC
@@ -57,6 +60,11 @@ target_include_directories(simvideo PUBLIC
 target_link_libraries(simvideo PRIVATE
     sanitizer_options
 )
+
+# video_beep.c uses sin(); POSIX keeps it in libm.
+if (NOT WIN32)
+    target_link_libraries(simvideo PUBLIC m)
+endif ()
 
 # =============================================================================
 # Function: find_vcpkg_pkgconfig_target
