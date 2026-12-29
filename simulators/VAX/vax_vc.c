@@ -1033,7 +1033,7 @@ if (dptr->flags & DEV_DIS) {
         return SCPE_OK;
     }
 
-if (!vid_active)  {
+if (!vid_is_active ())  {
     r = vid_open (dptr, NULL, VC_XSIZE, VC_YSIZE, vc_input_captured ? SIM_VID_INPUTCAPTURED : 0);/* display size & capture mode */
     if (r != SCPE_OK)
         return r;
@@ -1103,7 +1103,7 @@ static t_stat vc_set_capture (UNIT *uptr, int32_t val, const char *cptr, void *d
 (void) cptr;
 (void) desc;
 
-if (vid_active)
+if (vid_is_active ())
     return sim_messagef (SCPE_ALATT, "Capture Mode Can't be changed with device enabled\n");
 vc_input_captured = (val != 0);
 return SCPE_OK;

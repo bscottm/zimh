@@ -23,7 +23,6 @@
 #include "string_util.h"
 #include "simvideo/video_geometry.h"
 
-int vid_active = 0;
 int32_t vid_cursor_x;
 int32_t vid_cursor_y;
 bool vid_mouse_b1 = false;
@@ -95,7 +94,7 @@ static t_stat register_callback (VID_GAMEPAD_CALLBACK *array, int n,
     if (j != -1) {
         array[j] = callback;
 #if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)
-        if (vid_active && !vid_gamepad_inited)
+        if (vid_is_active () && !vid_gamepad_inited)
             vid_controllers_setup (NULL);
 #endif
         return SCPE_OK;
@@ -163,6 +162,20 @@ static const char *vid_dname (DEVICE *dev)
 return dev ? sim_dname(dev) : "Video Device";
 }
 
+/* Number of open video windows. Changed only on the SDL thread, read by
+   simulator threads. */
+static SDL_atomic_t vid_active;
+
+bool vid_is_active (void)
+{
+return SDL_AtomicGet (&vid_active) > 0;
+}
+
+void sim_video_test_set_active (int count)
+{
+SDL_AtomicSet (&vid_active, count);
+}
+
 static int vid_gamepad_ok = 0; /* Or else just joysticks. */
 
 char vid_release_key[64] = "Ctrl-Right-Shift";
@@ -183,6 +196,15 @@ typedef struct {
         SDL_Joystick *joystick;
     } handle;
 } vid_gamepad_handle;
+
+/* Start a thread, with an explicit stack size unless stack_size is 0. */
+static SDL_Thread *vid_default_create_thread (SDL_ThreadFunction fn, const char *name,
+                                              size_t stack_size, void *data)
+{
+if (stack_size == 0)
+    return SDL_CreateThread (fn, name, data);
+return SDL_CreateThreadWithStackSize (fn, name, stack_size, data);
+}
 
 static const sim_video_sdl_hooks vid_default_sdl_hooks = {
     .get_version = SDL_GetVersion,
@@ -209,6 +231,7 @@ static const sim_video_sdl_hooks vid_default_sdl_hooks = {
     .game_controller_get_bind_for_button = NULL,
 #endif
     .create_rgb_surface = SDL_CreateRGBSurface,
+    .create_thread = vid_default_create_thread,
 };
 static sim_video_sdl_hooks vid_test_sdl_hooks;
 static const sim_video_sdl_hooks *vid_sdl = &vid_default_sdl_hooks;
@@ -421,38 +444,56 @@ static int SDL_SavePNG_RW(SDL_Surface *surface, SDL_RWops *dst, int freedst)
 #endif /* defined(HAVE_LIBPNG) */
 
 /*
-    Some platforms (macOS), require that ALL input event processing be
-    performed by the main thread of the process.
+    Threads.  SDL video and input must be driven from one thread, and on
+    macOS that must be the process main thread.  So in every video build
+    main() (src/core/main.c) calls vid_main(), which starts SCP on a
+    simulator thread and runs the SDL event loop on the main thread.
 
-    To satisfy this requirement, when SIM_VIDEO_MAIN_LOOP is defined
-    main() in src/core/main.c calls vid_main(), which runs scp_main() in a
-    separate thread while the main thread performs SDL event handling and
-    dispatch.  SDL_MAIN_HANDLED is defined for all video builds so that
-    SDL_main.h never renames main().
+    Simulator threads never call SDL video functions themselves.  They
+    post user events of the registered type vid_event_type to the loop:
 
+    - Notifications (draw, refresh, cursor, warp, size, fullscreen, beep)
+      are fire-and-forget.
+    - Requests (open, close, show, screenshot) carry a vid_request_t and
+      block on a condition variable until the loop has handled them.
+
+    The loop dispatches user events through vid_event_table, indexed by
+    vid_event_code_t.
  */
 
-#define EVENT_REDRAW      1                              /* redraw event for SDL */
-#define EVENT_CLOSE       2                              /* close event for SDL */
-#define EVENT_CURSOR      3                              /* new cursor for SDL */
-#define EVENT_WARP        4                              /* warp mouse position for SDL */
-#define EVENT_DRAW        5                              /* draw/blit region for SDL */
-#define EVENT_SHOW        6                              /* show SDL capabilities */
-#define EVENT_OPEN        7                              /* vid_open request */
-#define EVENT_EXIT        8                              /* program exit */
-#define EVENT_SCREENSHOT  9                              /* produce screenshot of video window */
-#define EVENT_BEEP       10                              /* audio beep */
-#define EVENT_FULLSCREEN 11                              /* fullscreen */
-#define EVENT_SIZE       12                              /* set window size */
-#define EVENT_LOGICAL    13                              /* set window logical size */
+typedef enum {
+    EVENT_REDRAW = 1,                                   /* present a window's frame */
+    EVENT_CLOSE,                                        /* close a window (request) */
+    EVENT_CURSOR,                                       /* new cursor */
+    EVENT_WARP,                                         /* warp mouse position */
+    EVENT_DRAW,                                         /* draw/blit a region */
+    EVENT_SHOW,                                         /* SHOW VIDEO (request) */
+    EVENT_OPEN,                                         /* open a window (request) */
+    EVENT_EXIT,                                         /* simulator thread done */
+    EVENT_SCREENSHOT,                                   /* screenshot (request) */
+    EVENT_BEEP,                                         /* audio beep */
+    EVENT_FULLSCREEN,                                   /* set fullscreen */
+    EVENT_SIZE,                                         /* set window size */
+    EVENT_LOGICAL,                                      /* set logical size */
+    EVENT_CALL,                                         /* run a function (request) */
+    EVENT_COUNT
+} vid_event_code_t;
 
-/* SIMH SDL User Event Types (enum for better type safety) */
-typedef enum simh_sdl_event_e {
-    SIMH_EXIT_EVENT = EVENT_EXIT,
-    SIMH_OPEN_EVENT = EVENT_OPEN,
-    SIMH_SHOW_EVENT = EVENT_SHOW,
-    SIMH_SCREENSHOT_EVENT = EVENT_SCREENSHOT
-} simh_sdl_event_t;
+/* A simulator thread's request to the SDL thread; lives on the
+   requester's stack until the SDL thread marks it done. */
+typedef struct vid_request {
+    VID_DISPLAY *vptr;                                  /* window, or NULL */
+    const char *filename;                               /* EVENT_SCREENSHOT */
+    FILE *st;                                           /* EVENT_SHOW */
+    UNIT *uptr;                                         /* EVENT_SHOW */
+    int32_t val;                                        /* EVENT_SHOW */
+    const void *desc;                                   /* EVENT_SHOW */
+    void (*call) (void *arg);                           /* EVENT_CALL */
+    void *call_arg;                                     /* EVENT_CALL */
+    t_stat stat;                                        /* result */
+    bool done;                                          /* set by the SDL thread */
+} vid_request_t;
+
 #define MAX_EVENTS       20                              /* max events in queue */
 
 typedef struct {
@@ -471,11 +512,9 @@ typedef struct {
     int32_t count;
     } MOUSE_EVENT_QUEUE;
 
-int vid_thread (void* arg);
-int vid_video_events (VID_DISPLAY *vptr);
-void vid_show_video_event (void);
-void vid_screenshot_event (void);
-void vid_beep_event (void);
+static t_stat vid_screenshot_displays (const char *filename);
+static t_stat _vid_show_video (FILE* st, UNIT* uptr, int32_t val, const void* desc);
+static void vid_beep_event (void);
 static void vid_beep_setup (int duration_ms, int tone_frequency);
 static void vid_beep_cleanup (void);
 static void vid_controllers_cleanup (void);
@@ -505,9 +544,8 @@ bool vid_blending;
 SDL_Rect *vid_dst_last;
 SDL_Rect vid_rect;
 uint32_t *vid_data_last;
+SDL_atomic_t vid_redraw_pending;                        /* EVENT_REDRAW queued */
 };
-
-SDL_Thread *vid_thread_handle = NULL;                   /* event thread handle */
 
 static VID_DISPLAY vid_first;
 
@@ -534,278 +572,116 @@ void sim_video_test_format_window_title(char *title_buf, size_t title_size,
     vid_format_window_title(title_buf, title_size, dptr, title);
 }
 
-static VID_DISPLAY *vid_get_event_window (SDL_Event *ev, Uint32 windowID)
+/* The open window with SDL window ID windowID, or NULL. */
+static VID_DISPLAY *vid_find_window (Uint32 windowID)
 {
-static Uint32 lastID = 0xffffffff;
-static VID_DISPLAY *last_display = NULL;
 VID_DISPLAY *vptr;
-SDL_KeyboardEvent *kev;
-SDL_MouseButtonEvent *bev;
-SDL_MouseMotionEvent *mev;
-SDL_WindowEvent *wev;
-SDL_UserEvent *uev;
-SDL_version ver;
-
-if (windowID == lastID)
-    return last_display;
 
 for (vptr = &vid_first; vptr != NULL; vptr = vptr->next) {
-    if (windowID == vptr->vid_windowID) {
-        lastID = windowID;
-        return last_display = vptr;
-        }
+    if (vptr->vid_ready && (windowID == vptr->vid_windowID))
+        return vptr;
     }
-
-switch (ev->type) {
-    case SDL_KEYDOWN:
-    case SDL_KEYUP:
-        kev = (SDL_KeyboardEvent *)ev;
-        sim_messagef (SCPE_OK, "Unrecognized key event.\n");
-        sim_messagef (SCPE_OK, "  type = %u\n", kev->type);
-        sim_messagef (SCPE_OK, "  timestamp = %u\n", kev->timestamp);
-        sim_messagef (SCPE_OK, "  windowID = %u\n", kev->windowID);
-        sim_messagef (SCPE_OK, "  state = %u\n", kev->state);
-        sim_messagef (SCPE_OK, "  repeat = %u\n", kev->repeat);
-        sim_messagef (SCPE_OK, "  scancode = %d\n", kev->keysym.scancode);
-        sim_messagef (SCPE_OK, "  sym = %d\n", kev->keysym.sym);
-        sim_messagef (SCPE_OK, "  mod = %u\n", kev->keysym.mod);
-        break;
-    case SDL_MOUSEBUTTONDOWN:
-    case SDL_MOUSEBUTTONUP:
-        bev = (SDL_MouseButtonEvent *)ev;
-        sim_messagef (SCPE_OK, "Unrecognized mouse button event.\n");
-        sim_messagef (SCPE_OK, "  type = %u\n", bev->type);
-        sim_messagef (SCPE_OK, "  timestamp = %u\n", bev->timestamp);
-        sim_messagef (SCPE_OK, "  windowID = %u\n", bev->windowID);
-        sim_messagef (SCPE_OK, "  which = %u\n", bev->which);
-        sim_messagef (SCPE_OK, "  button = %u\n", bev->button);
-        sim_messagef (SCPE_OK, "  state = %u\n", bev->state);
-        sim_messagef (SCPE_OK, "  clicks = %u\n", bev->clicks);
-        sim_messagef (SCPE_OK, "  x = %d\n", bev->x);
-        sim_messagef (SCPE_OK, "  y = %d\n", bev->y);
-        break;
-    case SDL_MOUSEMOTION:
-        mev = (SDL_MouseMotionEvent *)ev;
-        sim_messagef (SCPE_OK, "Unrecognized mouse motion event.\n");
-        sim_messagef (SCPE_OK, "  type = %u\n", mev->type);
-        sim_messagef (SCPE_OK, "  timestamp = %u\n", mev->timestamp);
-        sim_messagef (SCPE_OK, "  windowID = %u\n", mev->windowID);
-        sim_messagef (SCPE_OK, "  which = %u\n", mev->which);
-        sim_messagef (SCPE_OK, "  state = %u\n", mev->state);
-        sim_messagef (SCPE_OK, "  x = %d\n", mev->x);
-        sim_messagef (SCPE_OK, "  y = %d\n", mev->y);
-        sim_messagef (SCPE_OK, "  xrel = %d\n", mev->xrel);
-        sim_messagef (SCPE_OK, "  yrel = %d\n", mev->yrel);
-        break;
-    case SDL_WINDOWEVENT:
-        wev = (SDL_WindowEvent *)ev;
-        sim_messagef (SCPE_OK, "Unrecognized window event.\n");
-        sim_messagef (SCPE_OK, "  type = %u\n", wev->type);
-        sim_messagef (SCPE_OK, "  timestamp = %u\n", wev->timestamp);
-        sim_messagef (SCPE_OK, "  windowID = %u\n", wev->windowID);
-        sim_messagef (SCPE_OK, "  event = %u\n", wev->event);
-        sim_messagef (SCPE_OK, "  data1 = %d\n", wev->data1);
-        sim_messagef (SCPE_OK, "  data2 = %d\n", wev->data2);
-        break;
-    case SDL_USEREVENT:
-        uev = (SDL_UserEvent *)ev;
-        sim_messagef (SCPE_OK, "Unrecognized user event.\n");
-        sim_messagef (SCPE_OK, "  type = %u\n", uev->type);
-        sim_messagef (SCPE_OK, "  timestamp = %u\n", uev->timestamp);
-        sim_messagef (SCPE_OK, "  windowID = %u\n", uev->windowID);
-        sim_messagef (SCPE_OK, "  code = %d\n", uev->code);
-        sim_messagef (SCPE_OK, "  data1 = %p\n", uev->data1);
-        sim_messagef (SCPE_OK, "  data2 = %p\n", uev->data2);
-        break;
-    default:
-        sim_messagef (SCPE_OK, "Unrecognized event type %u\n", ev->type);
-        break;
-    }
-
-SDL_GetVersion(&ver);
-
-sim_messagef (SCPE_OK,
-"\nSIMH has encountered a bug in SDL2.  An upgrade to SDL2\n"
-"version 2.0.14 should fix this problem. You are running "
-"version %d.%d.%d.\n", ver.major, ver.minor, ver.patch);
-
 return NULL;
 }
 
-#if defined (SIM_VIDEO_MAIN_LOOP)
-static int main_argc;
-static char **main_argv;
-static SDL_Thread *vid_main_thread_handle;
-
-/* Queue exit event to wake SDL main loop */
-static void queue_simh_exit_event(const char *source)
+/* The window an SDL input or window event is for, or NULL.  Events for
+   windows we do not know are normal: SDL delivers events still queued
+   for a window that was just closed, and BESM6's panel has windows of
+   its own. */
+static VID_DISPLAY *vid_get_event_window (SDL_Event *ev, Uint32 windowID)
 {
-    SDL_Event user_event;
+VID_DISPLAY *vptr = vid_find_window (windowID);
 
-    memset(&user_event, 0, sizeof(user_event));
-    user_event.type = SDL_USEREVENT;
-    user_event.user.code = SIMH_EXIT_EVENT;
-    user_event.user.data1 = NULL;
-    user_event.user.data2 = NULL;
-
-    /* Retry if queue is full */
-    while (SDL_PushEvent(&user_event) < 0) {
-        sim_os_ms_sleep(10);
-    }
-
-    if (sim_deb != NULL) {
-        fprintf(sim_deb, "%s: pushed SIMH_EXIT_EVENT\n", source);
-    }
+if (vptr == NULL)
+    sim_debug (SIM_VID_DBG_VIDEO, vid_first.vid_dev, "Event type %u for unknown window %u ignored\n", ev->type, windowID);
+return vptr;
 }
 
-static int main_thread (void *arg)
+static Uint32 vid_event_type = (Uint32)-1;              /* registered user event type */
+static SDL_atomic_t vid_loop_running;                   /* SDL thread serving events */
+static SDL_threadID vid_loop_thread;                    /* the SDL thread */
+static SDL_mutex *vid_request_lock;                     /* guards vid_request_t.done */
+static SDL_cond *vid_request_cond;                      /* signals vid_request_t.done */
+
+static void vid_run_request (vid_event_code_t code, vid_request_t *req);
+
+/* True when called on the thread running the SDL event loop. */
+static bool vid_on_loop_thread (void)
 {
-/* Generic thread entry signature.
-   This implementation does not use every parameter. */
-(void)arg;
-
-int stat;
-
-stat = scp_main (main_argc, main_argv);
-
-/* Signal main event loop to exit */
-queue_simh_exit_event("main_thread");
-
-return stat;
+return SDL_AtomicGet (&vid_loop_running) && (SDL_ThreadID () == vid_loop_thread);
 }
 
-/* Run SCP in its own thread while this (the process main) thread runs the
-   SDL event loop.  Called from main() in src/core/main.c.  SDL_MAIN_HANDLED
-   is defined for every video build, so SDL never renames main() and must be
-   told explicitly that the program has entered its main entry point. */
-int vid_main (int argc, char *argv[])
+/* Post a user event to the SDL thread, waiting (up to a few seconds)
+   while SDL's event queue is full.  Returns false, without posting, if
+   no event loop is running or SDL refuses the event. */
+static bool vid_post (VID_DISPLAY *vptr, vid_event_code_t code, void *data1, void *data2)
 {
 SDL_Event event;
-int status;
+int tries;
 
-main_argc = argc;
-main_argv = argv;
-
-SDL_SetMainReady ();
-#if defined (SDL_HINT_VIDEO_ALLOW_SCREENSAVER)
-/* If this hint is defined, the default is to disable the screen saver.
-    We want to leave the screen saver enabled. */
-SDL_SetHint (SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
-#endif
-
-status = SDL_Init (SDL_INIT_EVENTS);
-
-if (status) {
-    fprintf (stderr, "SDL Video subsystem can't initialize: %s\n", SDL_GetError ());
-    exit (1);
-    }
-
-vid_main_thread_handle = SDL_CreateThread (main_thread , "simh-main", NULL);
-
-if (vid_main_thread_handle == NULL) {
-    fprintf (stderr, "SDL_CreateThread failed: %s\n", SDL_GetError ());
-    exit (1);
-    }
-
-vid_beep_setup (400, 660);
-
+if (!SDL_AtomicGet (&vid_loop_running))
+    return false;
 memset (&event, 0, sizeof (event));
+event.type = vid_event_type;
+event.user.windowID = (vptr != NULL) ? vptr->vid_windowID : 0;
+event.user.code = code;
+event.user.data1 = data1;
+event.user.data2 = data2;
+for (tries = 0; tries < 1000; tries++) {
+    int stat = SDL_PushEvent (&event);
 
-while (1) {
-    int status = SDL_WaitEvent (&event);
-    if (status == 1) {
-        if (event.type == SDL_USEREVENT) {
-            if (sim_deb != NULL) {
-                fprintf(sim_deb, "main(): received user event code=%d\n", event.user.code);
-            }
-            if (event.user.code == EVENT_EXIT) {
-                if (sim_deb != NULL) {
-                    fprintf(sim_deb, "main(): breaking on EXIT event\n");
-                }
-                break;
-            }
-            if (event.user.code == EVENT_OPEN) {
-                SDL_Init (SDL_INIT_VIDEO);
-                vid_video_events ((VID_DISPLAY *)event.user.data1);
-            }
-            else {
-                if (event.user.code == EVENT_SHOW)
-                    vid_show_video_event ();
-                else {
-                    if (event.user.code == EVENT_SCREENSHOT)
-                        vid_screenshot_event ();
-                    else {
-                        sim_printf ("main(): Unexpected User event: %d\n", event.user.code);
-                        break;
-                        }
-                    }
-                }
-            }
-        else {
-//          sim_printf ("main(): Ignoring unexpected event: %d\n", event.type);
-            }
-        }
-    else {
-        if (status < 0)
-            sim_printf ("main() - ` error: %s\n", SDL_GetError());
-        }
+    if (stat == 1)
+        return true;
+    if (stat == 0)                                      /* filtered out */
+        return false;
+    sim_os_ms_sleep (1);                                /* queue full */
     }
-SDL_WaitThread (vid_main_thread_handle, &status);
-vid_beep_cleanup ();
-SDL_Quit ();
-return status;
+return false;
 }
 
+/* Mark req done with result stat and wake its requester.  Called on the
+   SDL thread by the request's handler. */
+static void vid_complete (vid_request_t *req, t_stat stat)
+{
+SDL_LockMutex (vid_request_lock);
+req->stat = stat;
+req->done = true;
+SDL_CondBroadcast (vid_request_cond);
+SDL_UnlockMutex (vid_request_lock);
+}
+
+/* Have the SDL thread handle req as event code and wait for its result.
+   On the SDL thread itself (a handler or callback that ends up here),
+   handle it directly rather than wait on ourselves.  Returns
+   SCPE_OPENERR if no event loop is running. */
+static t_stat vid_request (vid_event_code_t code, vid_request_t *req)
+{
+req->done = false;
+req->stat = SCPE_IERR;
+if (vid_on_loop_thread ()) {
+    vid_run_request (code, req);
+    return req->stat;
+    }
+if (!vid_post (req->vptr, code, req, NULL))
+    return SCPE_OPENERR;
+SDL_LockMutex (vid_request_lock);
+while (!req->done)                                      /* spurious wakeups */
+    SDL_CondWait (vid_request_cond, vid_request_lock);
+SDL_UnlockMutex (vid_request_lock);
+return req->stat;
+}
+
+/* Ask the SDL thread to create vptr's window. */
 static t_stat vid_create_window (VID_DISPLAY *vptr)
 {
-int wait_count = 0;
-SDL_Event user_event;
+vid_request_t req;
 
-vptr->vid_ready = false;
-user_event.type = SDL_USEREVENT;
-user_event.user.code = EVENT_OPEN;
-user_event.user.data1 = vptr;
-user_event.user.data2 = NULL;
-SDL_PushEvent (&user_event);
-
-while ((!vptr->vid_ready) && (++wait_count < 20))
-    sim_os_ms_sleep (100);
-if (!vptr->vid_ready) {
-    vid_close ();
-    return SCPE_OPENERR;
-    }
-return SCPE_OK;
+if (!SDL_AtomicGet (&vid_loop_running))
+    return sim_messagef (SCPE_OPENERR, "Video is unavailable: no SDL event loop is running\n");
+memset (&req, 0, sizeof (req));
+req.vptr = vptr;
+return vid_request (EVENT_OPEN, &req);
 }
-#else
-static int vid_create_window (VID_DISPLAY *vptr)
-{
-int wait_count = 0;
-
-if (vid_thread_handle == NULL)
-    vid_thread_handle = SDL_CreateThread (vid_thread, "vid-thread", vptr);
-else {
-    SDL_Event user_event;
-    vptr->vid_ready = false;
-    user_event.type = SDL_USEREVENT;
-    user_event.user.code = EVENT_OPEN;
-    user_event.user.data1 = vptr;
-    user_event.user.data2 = NULL;
-    SDL_PushEvent (&user_event);
-    }
-
-if (vid_thread_handle == NULL) {
-    vid_close ();
-    return SCPE_OPENERR;
-    }
-while ((!vptr->vid_ready) && (++wait_count < 20))
-    sim_os_ms_sleep (100);
-if (!vptr->vid_ready) {
-    vid_close ();
-    return SCPE_OPENERR;
-    }
-return SCPE_OK;
-}
-#endif
 
 /* Return the SDL subsystem selected for the current gamepad mode. */
 static Uint32 vid_gamepad_subsystem(void)
@@ -942,6 +818,22 @@ if (0 == (--vid_gamepad_inited)) {
     }
 }
 
+/* Free the keyboard and mouse event queues' semaphores once no window is
+   open any more. */
+static void vid_destroy_event_queues (void)
+{
+if (vid_is_active ())
+    return;
+if (vid_mouse_events.sem) {
+    SDL_DestroySemaphore (vid_mouse_events.sem);
+    vid_mouse_events.sem = NULL;
+    }
+if (vid_key_events.sem) {
+    SDL_DestroySemaphore (vid_key_events.sem);
+    vid_key_events.sem = NULL;
+    }
+}
+
 static t_stat vid_init_window (VID_DISPLAY *vptr, DEVICE *dptr, const char *title, uint32_t width, uint32_t height, int flags)
 {
 t_stat stat;
@@ -958,7 +850,9 @@ vptr->vid_blending = false;
 vptr->vid_canvas = NULL;
 vptr->vid_ready = false;
 
-if (!vid_active) {
+SDL_AtomicSet (&vptr->vid_redraw_pending, 0);
+
+if (!vid_is_active ()) {
     vid_key_events.head = 0;
     vid_key_events.tail = 0;
     vid_key_events.count = 0;
@@ -975,8 +869,11 @@ memset (motion_callback, 0, sizeof motion_callback);
 memset (button_callback, 0, sizeof button_callback);
 
 stat = vid_create_window (vptr);
-if (stat != SCPE_OK)
+if (stat != SCPE_OK) {
+    vptr->vid_active_window = false;
+    vid_destroy_event_queues ();
     return stat;
+    }
 
 sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE, vptr->vid_dev, "vid_open() - Success\n");
 
@@ -1010,37 +907,17 @@ return SCPE_OK;
 
 t_stat vid_close_window (VID_DISPLAY *vptr)
 {
-SDL_Event user_event;
-int status;
-
 if (vptr->vid_ready) {
-    sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE, vptr->vid_dev, "vid_close()\n");
-    user_event.type = SDL_USEREVENT;
-    user_event.user.windowID = vptr->vid_windowID;
-    user_event.user.code = EVENT_CLOSE;
-    user_event.user.data1 = NULL;
-    user_event.user.data2 = NULL;
+    vid_request_t req;
 
-    while (SDL_PushEvent (&user_event) < 0)
-        sim_os_ms_sleep (10);
+    sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE, vptr->vid_dev, "vid_close()\n");
+    memset (&req, 0, sizeof (req));
+    req.vptr = vptr;
+    vid_request (EVENT_CLOSE, &req);
     vptr->vid_dev = NULL;
     }
-if (vid_thread_handle && vid_active <= 1) {
-    SDL_WaitThread (vid_thread_handle, &status);
-    vid_thread_handle = NULL;
-    }
-while (vptr->vid_ready)
-    sim_os_ms_sleep (10);
-
 vptr->vid_active_window = false;
-if (!vid_active && vid_mouse_events.sem) {
-    SDL_DestroySemaphore(vid_mouse_events.sem);
-    vid_mouse_events.sem = NULL;
-    }
-if (!vid_active && vid_key_events.sem) {
-    SDL_DestroySemaphore(vid_key_events.sem);
-    vid_key_events.sem = NULL;
-    }
+vid_destroy_event_queues ();
 return SCPE_OK;
 }
 
@@ -1125,7 +1002,6 @@ return SDL_MapRGBA (vptr->vid_format, r, g, b, a);
 
 void vid_draw_window (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
 {
-SDL_Event user_event;
 SDL_Rect *vid_dst, *last;
 uint32_t *vid_data;
 
@@ -1158,17 +1034,18 @@ if (!vid_data) {
     return;
     }
 memcpy (vid_data, buf, w*h*sizeof(*buf));
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_DRAW;
-user_event.user.data1 = (void *)vid_dst;
-user_event.user.data2 = (void *)vid_data;
 SDL_LockMutex (vptr->vid_draw_mutex);         /* protect vid_dst_last & vid_data_last */
 vptr->vid_dst_last = vid_dst;
 vptr->vid_data_last = vid_data;
 SDL_UnlockMutex (vptr->vid_draw_mutex);       /* done protection */
-if (SDL_PushEvent (&user_event) < 0) {
+if (!vid_post (vptr, EVENT_DRAW, vid_dst, vid_data)) {
     sim_printf ("%s: vid_draw() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
+    SDL_LockMutex (vptr->vid_draw_mutex);     /* never merge into freed memory */
+    if (vptr->vid_dst_last == vid_dst) {
+        vptr->vid_dst_last = NULL;
+        vptr->vid_data_last = NULL;
+        }
+    SDL_UnlockMutex (vptr->vid_draw_mutex);
     free (vid_dst);
     free (vid_data);
     }
@@ -1182,7 +1059,6 @@ vid_draw_window (&vid_first, x, y, w, h, buf);
 t_stat vid_set_cursor_window (VID_DISPLAY *vptr, bool visible, uint32_t width, uint32_t height, uint8_t *data, uint8_t *mask, uint32_t hot_x, uint32_t hot_y)
 {
 SDL_Cursor *cursor = SDL_CreateCursor (data, mask, width, height, hot_x, hot_y);
-SDL_Event user_event;
 
 sim_debug (SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_set_cursor(%s, %d, %d) Setting New Cursor\n", visible ? "visible" : "invisible", width, height);
 if (sim_deb) {
@@ -1201,13 +1077,7 @@ if (sim_deb) {
         }
     }
 
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_CURSOR;
-user_event.user.data1 = cursor;
-user_event.user.data2 = (void *)((size_t)visible);
-
-if (SDL_PushEvent (&user_event) < 0) {
+if (!vid_post (vptr, EVENT_CURSOR, cursor, (void *)((size_t)visible))) {
     sim_printf ("%s: vid_set_cursor() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
     SDL_FreeCursor (cursor);
     }
@@ -1251,15 +1121,7 @@ if ((x_delta) || (y_delta)) {
     vid_cursor_x = x;
     vid_cursor_y = y;
     if (vptr->vid_cursor_visible) {
-        SDL_Event user_event;
-
-        user_event.type = SDL_USEREVENT;
-        user_event.user.windowID = vptr->vid_windowID;
-        user_event.user.code = EVENT_WARP;
-        user_event.user.data1 = NULL;
-        user_event.user.data2 = NULL;
-
-        if (SDL_PushEvent (&user_event) < 0)
+        if (!vid_post (vptr, EVENT_WARP, NULL, NULL))
             sim_printf ("%s: vid_set_cursor_position() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
         sim_debug (SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_set_cursor_position() - Warp Queued\n");
         }
@@ -1276,18 +1138,17 @@ vid_set_cursor_position_window (&vid_first, x, y);
 
 void vid_refresh_window (VID_DISPLAY *vptr)
 {
-SDL_Event user_event;
-
+/* One queued redraw per window is enough: the handler presents the
+   window's latest frame. */
+if (!SDL_AtomicCAS (&vptr->vid_redraw_pending, 0, 1)) {
+    sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_refresh() - Refresh Already Queued\n");
+    return;
+    }
 sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_refresh() - Queueing Refresh Event\n");
-
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_REDRAW;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-
-if (SDL_PushEvent (&user_event) < 0)
+if (!vid_post (vptr, EVENT_REDRAW, NULL, NULL)) {
+    SDL_AtomicSet (&vptr->vid_redraw_pending, 0);
     sim_printf ("%s: vid_refresh() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
+    }
 }
 
 void vid_refresh (void)
@@ -1916,44 +1777,24 @@ if (SDL_SemWait (vid_mouse_events.sem) == 0) {
     }
 }
 
+/* Pack a window dimension into, or out of, a user event data pointer. */
+#define VID_DIM_DATA(n)  ((void *)(intptr_t)(n))
+#define VID_DATA_DIM(p)  ((int)(intptr_t)(p))
+
 void vid_set_window_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 {
 vptr->vid_rect.h = h;
 vptr->vid_rect.w = w;
-
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_SIZE;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (100);
-#else
-vid_resize_window (vptr, w, h);
-#endif
+if (!vid_post (vptr, EVENT_SIZE, VID_DIM_DATA (w), VID_DIM_DATA (h)))
+    sim_printf ("%s: vid_set_window_size() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
 }
 
 void vid_render_set_logical_size (VID_DISPLAY *vptr, int32_t w, int32_t h)
 {
 vptr->vid_rect.h = h;
 vptr->vid_rect.w = w;
-
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_LOGICAL;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (100);
-#else
-    SDL_RenderSetLogicalSize(vptr->vid_renderer, w, h);
-#endif
+if (!vid_post (vptr, EVENT_LOGICAL, VID_DIM_DATA (w), VID_DIM_DATA (h)))
+    sim_printf ("%s: vid_render_set_logical_size() SDL_PushEvent error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
 }
 
 bool vid_is_fullscreen_window (VID_DISPLAY *vptr)
@@ -1969,22 +1810,8 @@ return vid_is_fullscreen_window (&vid_first);
 
 t_stat vid_set_fullscreen_window (VID_DISPLAY *vptr, bool flag)
 {
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.windowID = vptr->vid_windowID;
-user_event.user.code = EVENT_FULLSCREEN;
-user_event.user.data1 = (flag) ? vptr : NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (100);
-#else
-if (flag)
-    SDL_SetWindowFullscreen (vptr->vid_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
-else
-    SDL_SetWindowFullscreen (vptr->vid_window, 0);
-#endif
+if (!vid_post (vptr, EVENT_FULLSCREEN, flag ? vptr : NULL, NULL))
+    return SCPE_IERR;
 return SCPE_OK;
 }
 
@@ -2176,21 +2003,48 @@ free (buf);
 event->data1 = NULL;
 }
 
+/* Free whatever SDL resources vptr holds; safe on a partly made window. */
+static void vid_free_window (VID_DISPLAY *vptr)
+{
+if (vptr->vid_cursor) {
+    SDL_FreeCursor (vptr->vid_cursor);
+    vptr->vid_cursor = NULL;
+    }
+if (vptr->vid_texture != NULL)
+    SDL_DestroyTexture(vptr->vid_texture);
+vptr->vid_texture = NULL;
+if (vptr->vid_canvas != NULL)
+    SDL_DestroyTexture(vptr->vid_canvas);
+vptr->vid_canvas = NULL;
+if (vptr->vid_renderer != NULL)
+    SDL_DestroyRenderer(vptr->vid_renderer);
+vptr->vid_renderer = NULL;
+if (vptr->vid_window != NULL)
+    SDL_DestroyWindow(vptr->vid_window);
+vptr->vid_window = NULL;
+if (vptr->vid_draw_mutex != NULL)
+    SDL_DestroyMutex (vptr->vid_draw_mutex);
+vptr->vid_draw_mutex = NULL;
+}
+
+/* Create vptr's window, renderer and texture on the SDL thread and fit
+   the window to its display.  Returns 1 on success, 0 on failure (with
+   nothing left allocated). */
 static int vid_new_window (VID_DISPLAY *vptr)
 {
 SDL_CreateWindowAndRenderer (vptr->vid_width, vptr->vid_height, SDL_WINDOW_SHOWN, &vptr->vid_window, &vptr->vid_renderer);
 
 if ((vptr->vid_window == NULL) || (vptr->vid_renderer == NULL)) {
     sim_printf ("%s: Error Creating Video Window: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    SDL_Quit ();
+    vid_free_window (vptr);
     return 0;
     }
 
 vptr->vid_draw_mutex = SDL_CreateMutex();
 
 if (vptr->vid_draw_mutex == NULL) {
-    fprintf (stderr, "%s: SDL_CreateMutex failed: %s\n", vid_dname(vptr->vid_dev), SDL_GetError ());
-    SDL_Quit ();
+    sim_printf ("%s: SDL_CreateMutex failed: %s\n", vid_dname(vptr->vid_dev), SDL_GetError ());
+    vid_free_window (vptr);
     return 0;
     }
 
@@ -2204,11 +2058,7 @@ vptr->vid_texture = SDL_CreateTexture (vptr->vid_renderer,
                                  vptr->vid_width, vptr->vid_height);
 if (!vptr->vid_texture) {
     sim_printf ("%s: Error configuring Video environment: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
-    SDL_DestroyRenderer(vptr->vid_renderer);
-    vptr->vid_renderer = NULL;
-    SDL_DestroyWindow(vptr->vid_window);
-    vptr->vid_window = NULL;
-    SDL_Quit ();
+    vid_free_window (vptr);
     return 0;
     }
 
@@ -2246,7 +2096,7 @@ memset (&vptr->vid_key_state, 0, sizeof(vptr->vid_key_state));
 vptr->vid_dst_last = NULL;
 vptr->vid_data_last = NULL;
 
-vid_active++;
+SDL_AtomicIncRef (&vid_active);
 return 1;
 }
 
@@ -2280,38 +2130,27 @@ if (SDL_SetRenderDrawBlendMode (vptr->vid_renderer, x))
 return SCPE_OK;
 }
 
+/* Close an open window: free its SDL resources, take it off the window
+   list and count it closed. */
 static void vid_destroy (VID_DISPLAY *vptr)
 {
 VID_DISPLAY *parent;
+
 vptr->vid_ready = false;
-if (vptr->vid_cursor) {
-    SDL_FreeCursor (vptr->vid_cursor);
-    vptr->vid_cursor = NULL;
-    }
-SDL_DestroyTexture(vptr->vid_texture);
-vptr->vid_texture = NULL;
-if (vptr->vid_canvas != NULL) {
-    SDL_DestroyTexture(vptr->vid_canvas);
-    vptr->vid_canvas = NULL;
-    }
-SDL_DestroyRenderer(vptr->vid_renderer);
-vptr->vid_renderer = NULL;
-SDL_DestroyWindow(vptr->vid_window);
-vptr->vid_window = NULL;
-SDL_DestroyMutex (vptr->vid_draw_mutex);
-vptr->vid_draw_mutex = NULL;
+vid_free_window (vptr);
 for (parent = &vid_first; parent != NULL; parent = parent->next) {
     if (parent->next == vptr)
         parent->next = vptr->next;
     }
-vid_active--;
+SDL_AtomicDecRef (&vid_active);
 }
 
-int vid_video_events (VID_DISPLAY *vptr0)
+static const char *eventtypes[SDL_LASTEVENT];          /* SDL event names, for debug output */
+static const char *windoweventtypes[256];              /* SDL window event names */
+
+/* Fill in the event names used in debug output, once. */
+static void vid_init_event_names (void)
 {
-SDL_Event event;
-static const char *eventtypes[SDL_LASTEVENT];
-static const char *windoweventtypes[256];
 static bool initialized = false;
 
 if (!initialized) {
@@ -2429,221 +2268,434 @@ if (!initialized) {
      */
     eventtypes[SDL_USEREVENT] = "USEREVENT";
     }
+}
 
-sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE, vptr0->vid_dev, "vid_thread() - Starting\n");
+/* --- SDL thread: user event handlers --------------------------------- */
 
-if (!vid_new_window (vptr0)) {
-    return 0;
+static bool vid_video_inited;                           /* SDL video subsystem up */
+
+/* Start the SDL video subsystem on first use, so a simulator run that
+   never opens a window never connects to the display. */
+static bool vid_init_video (void)
+{
+if (vid_video_inited)
+    return true;
+if (SDL_InitSubSystem (SDL_INIT_VIDEO) != 0) {
+    sim_printf ("SDL Video subsystem can't initialize: %s\n", SDL_GetError ());
+    return false;
     }
+vid_video_inited = true;
+return true;
+}
 
-vid_beep_setup (400, 660);
-vid_controllers_setup (vptr0->vid_dev);
+static void vid_on_redraw (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+(void)event;
+SDL_AtomicSet (&vptr->vid_redraw_pending, 0);           /* later refreshes queue again */
+vid_update (vptr);
+}
 
-vptr0->vid_ready = true;
-sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr0->vid_dev, "vid_thread() - Started\n");
+static void vid_on_cursor (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+vid_update_cursor (vptr, (SDL_Cursor *)event->data1, (bool)((size_t)event->data2));
+event->data1 = NULL;
+}
 
-while (vid_active) {
-    int status = SDL_WaitEvent (&event);
-    if (status == 1) {
-        VID_DISPLAY *vptr;
-        switch (event.type) {
+static void vid_on_warp (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+(void)event;
+vid_warp_position (vptr);
+}
 
-            case SDL_KEYDOWN:
-            case SDL_KEYUP:
-                vid_key (&event.key);
-                break;
+static void vid_on_draw (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+vid_draw_region (vptr, event);
+}
 
-            case SDL_MOUSEBUTTONDOWN:
-            case SDL_MOUSEBUTTONUP:
-                vid_mouse_button (&event.button);
-                break;
+static void vid_on_beep (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+(void)vptr;
+(void)event;
+vid_beep_event ();
+}
 
-            case SDL_MOUSEMOTION:
-                vid_mouse_move (&event.motion);
-                break;
+static void vid_on_fullscreen (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+SDL_SetWindowFullscreen (vptr->vid_window, (event->data1 != NULL) ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+}
 
-            case SDL_JOYAXISMOTION:
-                vid_joy_motion (&event.jaxis);
-                break;
+static void vid_on_size (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+vid_resize_window (vptr, VID_DATA_DIM (event->data1), VID_DATA_DIM (event->data2));
+}
 
-            case SDL_JOYBUTTONUP:
-            case SDL_JOYBUTTONDOWN:
-                vid_joy_button (&event.jbutton);
-                break;
+static void vid_on_logical (VID_DISPLAY *vptr, SDL_UserEvent *event)
+{
+SDL_RenderSetLogicalSize (vptr->vid_renderer, VID_DATA_DIM (event->data1), VID_DATA_DIM (event->data2));
+}
 
-            case SDL_CONTROLLERAXISMOTION:
-                vid_controller_motion (&event.caxis);
-                break;
+static void vid_on_open (vid_request_t *req)
+{
+VID_DISPLAY *vptr = req->vptr;
+bool first = !vid_is_active ();
 
-            case SDL_CONTROLLERBUTTONUP:
-            case SDL_CONTROLLERBUTTONDOWN:
-                vid_controller_button (&event.cbutton);
-                break;
+if (!vid_init_video () || !vid_new_window (vptr)) {
+    vid_complete (req, SCPE_OPENERR);
+    return;
+    }
+if (first)
+    vid_controllers_setup (vptr->vid_dev);
+vptr->vid_ready = true;
+sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_on_open() - Window %u open\n", vptr->vid_windowID);
+vid_complete (req, SCPE_OK);
+}
 
-            case SDL_WINDOWEVENT:
-                vptr = vid_get_event_window (&event, event.window.windowID);
-                if (vptr != NULL) {
-                    sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_thread() - Window Event: %d - %s\n", event.window.event, windoweventtypes[event.window.event]);
-                    switch (event.window.event) {
-                        case SDL_WINDOWEVENT_ENTER:
-                             if (vptr->vid_flags & SIM_VID_INPUTCAPTURED)
-                                 vid_warp_to_native (vptr, vptr->vid_width/2, vptr->vid_height/2);   /* center position */
-                            break;
-                        case SDL_WINDOWEVENT_EXPOSED:
-                            vid_update (vptr);
-                            break;
-                        case SDL_WINDOWEVENT_SIZE_CHANGED:
-                            vid_update (vptr);
-                            break;
-                        default:
-                            sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Did not handle window event: %d - %s\n", event.window.event, windoweventtypes[event.window.event]);
-                            break;
-                        }
-                    }
-                break;
+static void vid_on_close (vid_request_t *req)
+{
+vid_destroy (req->vptr);
+if (!vid_is_active ())
+    vid_controllers_cleanup ();
+vid_complete (req, SCPE_OK);
+}
 
-            case SDL_USEREVENT:
-                /* There are 11 user events generated */
-                /* EVENT_REDRAW      to update the display */
-                /* EVENT_DRAW        to update a region in the display texture */
-                /* EVENT_SHOW        to display the current SDL video capabilities */
-                /* EVENT_CURSOR      to change the current cursor */
-                /* EVENT_WARP        to warp the cursor position */
-                /* EVENT_OPEN        to open a new window */
-                /* EVENT_CLOSE       to wake up this thread and let */
-                /*                   it notice vid_active has changed */
-                /* EVENT_SCREENSHOT  to take a screenshot */
-                /* EVENT_BEEP        to emit a beep sound */
-                /* EVENT_FULLSCREEN  to change fullscreen */
-                /* EVENT_SIZE        to change screen size */
-                /* EVENT_LOGICAL     to change screen size */
-                while (vid_active && event.user.code) {
-                    /* Handle Beep first since it isn't a window oriented event */
-                    if (event.user.code == EVENT_BEEP) {
-                        vid_beep_event ();
-                        event.user.code = 0;    /* Mark as done */
-                        continue;
-                        }
-                    if (event.user.code != EVENT_OPEN) {
-                        vptr = vid_get_event_window (&event, event.user.windowID);
-                        if (vptr == NULL) {
-                            sim_printf ("vid_thread() - Ignored event not bound to a window\n");
-                            event.user.code = 0;    /* Mark as done */
-                            break;
-                        }
-                    }
-                    if (event.user.code == EVENT_REDRAW) {
-                        vid_update (vptr);
-                        event.user.code = 0;    /* Mark as done */
-                        while (SDL_PeepEvents (&event, 1, SDL_GETEVENT, SDL_USEREVENT, SDL_USEREVENT)) {
-                            if ((event.user.code == EVENT_REDRAW) &&
-                                (vptr == vid_get_event_window (&event, event.user.windowID))) {
-                                /* Only do a single video update to the same window between waiting for events */
-                                sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "vid_thread() - Ignored extra REDRAW Event\n");
-                                event.user.code = 0;    /* Mark as done */
-                                continue;
-                                }
-                            vptr = vid_get_event_window (&event, event.user.windowID);
-                            break;
-                            }
-                        }
-                    if (event.user.code == EVENT_CURSOR) {
-                        vid_update_cursor (vptr, (SDL_Cursor *)(event.user.data1), (bool)((size_t)event.user.data2));
-                        event.user.data1 = NULL;
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_WARP) {
-                        vid_warp_position (vptr);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_CLOSE) {
-                        vid_destroy (vptr);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_DRAW) {
-                        vid_draw_region (vptr, (SDL_UserEvent*)&event);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_SHOW) {
-                        vid_show_video_event ();
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_SCREENSHOT) {
-                        vid_screenshot_event ();
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_SIZE) {
-                        vid_resize_window (vptr, vptr->vid_rect.w, vptr->vid_rect.h);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_LOGICAL) {
-                        SDL_RenderSetLogicalSize (vptr->vid_renderer, vptr->vid_rect.w, vptr->vid_rect.h);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_FULLSCREEN) {
-                        if (event.user.data1 != NULL)
-                            SDL_SetWindowFullscreen (vptr->vid_window, SDL_WINDOW_FULLSCREEN_DESKTOP);
-                        else
-                            SDL_SetWindowFullscreen (vptr->vid_window, 0);
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_BEEP) {
-                        vid_beep_event ();
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code == EVENT_OPEN) {
-                        VID_DISPLAY *vptr = (VID_DISPLAY *)event.user.data1;
-                        vid_new_window (vptr);
-                        vptr->vid_ready = true;
-                        event.user.code = 0;    /* Mark as done */
-                        }
-                    if (event.user.code != 0) {
-                        sim_printf ("vid_thread(): Unexpected user event code: %d\n", event.user.code);
-                        }
-                    }
-                break;
-            case SDL_QUIT:
-                sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr0->vid_dev, "vid_thread() - QUIT Event - %s\n", vid_quit_callback ? "Signaled" : "Ignored");
-                if (vid_quit_callback)
-                    vid_quit_callback ();
-                break;
+static void vid_on_show (vid_request_t *req)
+{
+vid_complete (req, _vid_show_video (req->st, req->uptr, req->val, req->desc));
+}
 
-            default:
-                sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr0->vid_dev, "vid_thread() - Ignored Event: Type: %s(%d)\n", eventtypes[event.type], event.type);
-                break;
-            }
+static void vid_on_screenshot (vid_request_t *req)
+{
+vid_complete (req, vid_screenshot_displays (req->filename));
+}
+
+static void vid_on_call (vid_request_t *req)
+{
+req->call (req->call_arg);
+vid_complete (req, SCPE_OK);
+}
+
+/* How the SDL thread handles each user event code.  A notification
+   (notify) runs for the window named by the event's windowID, or with
+   no window when window is false; a request (request) carries its
+   vid_request_t in data1. */
+typedef struct {
+    const char *name;
+    bool window;
+    void (*notify) (VID_DISPLAY *vptr, SDL_UserEvent *event);
+    void (*request) (vid_request_t *req);
+} vid_event_entry_t;
+
+static const vid_event_entry_t vid_event_table[] = {
+    [EVENT_REDRAW]     = {"REDRAW",     true,  vid_on_redraw,     NULL},
+    [EVENT_CLOSE]      = {"CLOSE",      false, NULL,              vid_on_close},
+    [EVENT_CURSOR]     = {"CURSOR",     true,  vid_on_cursor,     NULL},
+    [EVENT_WARP]       = {"WARP",       true,  vid_on_warp,       NULL},
+    [EVENT_DRAW]       = {"DRAW",       true,  vid_on_draw,       NULL},
+    [EVENT_SHOW]       = {"SHOW",       false, NULL,              vid_on_show},
+    [EVENT_OPEN]       = {"OPEN",       false, NULL,              vid_on_open},
+    [EVENT_EXIT]       = {"EXIT",       false, NULL,              NULL},
+    [EVENT_SCREENSHOT] = {"SCREENSHOT", false, NULL,              vid_on_screenshot},
+    [EVENT_BEEP]       = {"BEEP",       false, vid_on_beep,       NULL},
+    [EVENT_FULLSCREEN] = {"FULLSCREEN", true,  vid_on_fullscreen, NULL},
+    [EVENT_SIZE]       = {"SIZE",       true,  vid_on_size,       NULL},
+    [EVENT_LOGICAL]    = {"LOGICAL",    true,  vid_on_logical,    NULL},
+    [EVENT_CALL]       = {"CALL",       false, NULL,              vid_on_call},
+};
+_Static_assert (sizeof (vid_event_table) / sizeof (vid_event_table[0]) == EVENT_COUNT,
+                "vid_event_table needs an entry for every vid_event_code_t");
+
+/* The table entry for code, or NULL for an unknown code. */
+static const vid_event_entry_t *vid_event_entry (int code)
+{
+if ((code <= 0) || (code >= EVENT_COUNT) || (vid_event_table[code].name == NULL))
+    return NULL;
+return &vid_event_table[code];
+}
+
+static void vid_run_request (vid_event_code_t code, vid_request_t *req)
+{
+const vid_event_entry_t *entry = vid_event_entry (code);
+
+if ((entry == NULL) || (entry->request == NULL)) {
+    vid_complete (req, SCPE_IERR);
+    return;
+    }
+entry->request (req);
+}
+
+/* Release what a notification for a window that is gone would have
+   consumed. */
+static void vid_discard_event (SDL_UserEvent *event)
+{
+switch (event->code) {
+    case EVENT_DRAW:
+        free (event->data1);
+        free (event->data2);
+        break;
+    case EVENT_CURSOR:
+        if (event->data1 != NULL)
+            SDL_FreeCursor ((SDL_Cursor *)event->data1);
+        break;
+    default:
+        break;
+    }
+event->data1 = event->data2 = NULL;
+}
+
+/* Handle one of our user events.  Returns false for EVENT_EXIT. */
+static bool vid_dispatch_user (SDL_UserEvent *event)
+{
+const vid_event_entry_t *entry = vid_event_entry (event->code);
+VID_DISPLAY *vptr = NULL;
+
+if (entry == NULL) {
+    sim_printf ("vid_main(): Unexpected user event code: %d\n", event->code);
+    return true;
+    }
+if (event->code == EVENT_EXIT)
+    return false;
+if (entry->request != NULL) {
+    vid_run_request ((vid_event_code_t)event->code, (vid_request_t *)event->data1);
+    return true;
+    }
+if (entry->window) {
+    vptr = vid_find_window (event->windowID);
+    if (vptr == NULL) {                                 /* closed meanwhile */
+        sim_debug (SIM_VID_DBG_VIDEO, vid_first.vid_dev, "vid_main() - %s event for closed window %u ignored\n", entry->name, event->windowID);
+        vid_discard_event (event);
+        return true;
         }
-    else {
-        if (status < 0)
-            sim_printf ("%s: vid_thread() - SDL_WaitEvent error: %s\n", vid_dname(vptr0->vid_dev), SDL_GetError());
-        }
+    }
+entry->notify (vptr, event);
+return true;
+}
+
+static void vid_on_window_event (SDL_Event *event)
+{
+VID_DISPLAY *vptr = vid_get_event_window (event, event->window.windowID);
+
+if (vptr == NULL)
+    return;
+sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr->vid_dev, "vid_main() - Window Event: %d - %s\n", event->window.event, windoweventtypes[event->window.event]);
+switch (event->window.event) {
+    case SDL_WINDOWEVENT_ENTER:
+        if (vptr->vid_flags & SIM_VID_INPUTCAPTURED)
+            vid_warp_to_native (vptr, vptr->vid_width/2, vptr->vid_height/2);   /* center position */
+        break;
+    case SDL_WINDOWEVENT_EXPOSED:
+    case SDL_WINDOWEVENT_SIZE_CHANGED:
+        vid_update (vptr);
+        break;
+    default:
+        sim_debug (SIM_VID_DBG_VIDEO, vptr->vid_dev, "Did not handle window event: %d - %s\n", event->window.event, windoweventtypes[event->window.event]);
+        break;
+    }
+}
+
+/* Handle one SDL event on the SDL thread.  Returns false when the event
+   loop should stop (the simulator thread is done). */
+static bool vid_dispatch_event (SDL_Event *event)
+{
+if (event->type == vid_event_type)
+    return vid_dispatch_user (&event->user);
+
+switch (event->type) {
+    case SDL_KEYDOWN:
+    case SDL_KEYUP:
+        vid_key (&event->key);
+        break;
+
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP:
+        vid_mouse_button (&event->button);
+        break;
+
+    case SDL_MOUSEMOTION:
+        vid_mouse_move (&event->motion);
+        break;
+
+    case SDL_JOYAXISMOTION:
+        vid_joy_motion (&event->jaxis);
+        break;
+
+    case SDL_JOYBUTTONUP:
+    case SDL_JOYBUTTONDOWN:
+        vid_joy_button (&event->jbutton);
+        break;
+
+    case SDL_CONTROLLERAXISMOTION:
+        vid_controller_motion (&event->caxis);
+        break;
+
+    case SDL_CONTROLLERBUTTONUP:
+    case SDL_CONTROLLERBUTTONDOWN:
+        vid_controller_button (&event->cbutton);
+        break;
+
+    case SDL_WINDOWEVENT:
+        vid_on_window_event (event);
+        break;
+
+    case SDL_QUIT:
+        sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vid_first.vid_dev, "vid_main() - QUIT Event - %s\n", vid_quit_callback ? "Signaled" : "Ignored");
+        if (vid_quit_callback)
+            vid_quit_callback ();
+        break;
+
+    default:
+        sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vid_first.vid_dev, "vid_main() - Ignored Event: Type: %s(%d)\n", eventtypes[event->type], event->type);
+        break;
+    }
+return true;
+}
+
+/* --- Process entry point ---------------------------------------------- */
+
+#define VID_SIM_STACK_SIZE  (8u * 1024u * 1024u)        /* simulator thread stack */
+
+static VID_SIM_MAIN vid_sim_main;
+static int vid_sim_argc;
+static char **vid_sim_argv;
+
+/* Start fn on a new thread with an 8 MB stack, or with the default
+   stack if SDL cannot provide that.  Returns NULL if no thread could be
+   started. */
+static SDL_Thread *vid_start_thread (SDL_ThreadFunction fn, const char *name, void *data)
+{
+SDL_Thread *thread = vid_sdl->create_thread (fn, name, VID_SIM_STACK_SIZE, data);
+
+if (thread == NULL)
+    thread = vid_sdl->create_thread (fn, name, 0, data);
+return thread;
+}
+
+/* The simulator thread: run sim_main, then tell the event loop to stop. */
+static int vid_sim_thread (void *arg)
+{
+int stat;
+
+(void)arg;
+stat = vid_sim_main (vid_sim_argc, vid_sim_argv);
+while (!vid_post (NULL, EVENT_EXIT, NULL, NULL) &&
+       SDL_AtomicGet (&vid_loop_running))
+    sim_os_ms_sleep (10);
+return stat;
+}
+
+/* Set up what the event loop and requests need. */
+static bool vid_loop_init (void)
+{
+if (SDL_Init (SDL_INIT_EVENTS) != 0)
+    return false;
+vid_event_type = SDL_RegisterEvents (1);
+vid_request_lock = SDL_CreateMutex ();
+vid_request_cond = SDL_CreateCond ();
+return (vid_event_type != (Uint32)-1) && (vid_request_lock != NULL) && (vid_request_cond != NULL);
+}
+
+static void vid_loop_quit (void)
+{
+VID_DISPLAY *vptr, *next;
+
+for (vptr = &vid_first; vptr != NULL; vptr = next) {   /* windows left open */
+    next = vptr->next;
+    if (vptr->vid_ready)
+        vid_destroy (vptr);
     }
 vid_controllers_cleanup ();
 vid_beep_cleanup ();
-sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vptr0->vid_dev, "vid_thread() - Exiting\n");
-return 0;
+if (vid_request_cond != NULL)
+    SDL_DestroyCond (vid_request_cond);
+if (vid_request_lock != NULL)
+    SDL_DestroyMutex (vid_request_lock);
+vid_request_cond = NULL;
+vid_request_lock = NULL;
+vid_video_inited = false;
+SDL_Quit ();
 }
 
-int vid_thread (void *arg)
+int vid_main (int argc, char *argv[], VID_SIM_MAIN sim_main)
 {
-VID_DISPLAY *vptr = (VID_DISPLAY *)arg;
-int stat;
+SDL_Event event;
+SDL_Thread *thread;
+int status = 0;
 
-#if defined (SDL_HINT_VIDEO_ALLOW_SCREENSAVER)
-/* If this hint is defined, the default is to disable the screen saver.
-    We want to leave the screen saver enabled. */
+SDL_SetMainReady ();
+/* SDL disables the screen saver by default; leave it enabled. */
 SDL_SetHint (SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
-#endif
+vid_init_event_names ();
 
-stat = SDL_Init (SDL_INIT_VIDEO);
-
-if (stat) {
-    sim_printf ("SDL Video subsystem can't initialize\n");
-    return 0;
+if (!vid_loop_init ()) {
+    fprintf (stderr, "SDL event loop can't start (%s); video is disabled\n", SDL_GetError ());
+    vid_loop_quit ();
+    return sim_main (argc, argv);
     }
-vid_video_events (vptr);
-SDL_Quit ();
-return 0;
+vid_sim_main = sim_main;
+vid_sim_argc = argc;
+vid_sim_argv = argv;
+vid_loop_thread = SDL_ThreadID ();
+SDL_AtomicSet (&vid_loop_running, 1);
+
+thread = vid_start_thread (vid_sim_thread, "simh-main", NULL);
+if (thread == NULL) {
+    SDL_AtomicSet (&vid_loop_running, 0);
+    fprintf (stderr, "Can't start the simulator thread (%s); video is disabled\n", SDL_GetError ());
+    vid_loop_quit ();
+    return sim_main (argc, argv);
+    }
+
+vid_beep_setup (400, 660);
+for (;;) {
+    if (SDL_WaitEvent (&event) == 1) {
+        if (!vid_dispatch_event (&event))
+            break;
+        }
+    else {
+        sim_printf ("vid_main() - SDL_WaitEvent error: %s\n", SDL_GetError ());
+        sim_os_ms_sleep (10);
+        }
+    }
+SDL_AtomicSet (&vid_loop_running, 0);
+SDL_WaitThread (thread, &status);
+vid_loop_quit ();
+return status;
+}
+
+/* Test seam: start fn on a thread as vid_main() starts the simulator
+   thread, wait for it, and return its result in *result. */
+bool sim_video_test_run_thread (int (*fn) (void *), void *data, int *result)
+{
+SDL_Thread *thread = vid_start_thread (fn, "simh-test", data);
+
+if (thread == NULL)
+    return false;
+SDL_WaitThread (thread, result);
+return true;
+}
+
+/* Run fn(arg) on the SDL thread and wait for it to finish.  Returns
+   SCPE_OPENERR if no event loop is running. */
+t_stat sim_video_test_call (void (*fn) (void *), void *arg)
+{
+vid_request_t req;
+
+memset (&req, 0, sizeof (req));
+req.call = fn;
+req.call_arg = arg;
+return vid_request (EVENT_CALL, &req);
+}
+
+/* Name of user event code, or NULL if the dispatch table has none. */
+const char *sim_video_test_event_name (int code)
+{
+const vid_event_entry_t *entry = vid_event_entry (code);
+
+return (entry != NULL) ? entry->name : NULL;
+}
+
+int sim_video_test_event_count (void)
+{
+return EVENT_COUNT;
 }
 
 const char *vid_version(void)
@@ -2726,16 +2778,11 @@ int i;
 VID_DISPLAY *vptr;
 
 fprintf (st, "Video support using SDL: %s\n", vid_version());
-#if defined (SIM_VIDEO_MAIN_LOOP)
-fprintf (st, "  SDL Events being processed on the main process thread\n");
-#endif
-if (!vid_active) {
-#if !defined (SIM_VIDEO_MAIN_LOOP)
-    int stat = SDL_Init(SDL_INIT_VIDEO);
-
-    if (stat)
+if (vid_on_loop_thread ())
+    fprintf (st, "  SDL Events being processed on the main process thread\n");
+if (!vid_is_active ()) {
+    if (!vid_init_video ())
         return sim_messagef (SCPE_OPENERR, "SDL_Init() failed.  Video subsystem is unavailable.\n");
-#endif
     }
 else {
     for (vptr = &vid_first; vptr != NULL; vptr = vptr->next) {
@@ -2833,7 +2880,7 @@ for (i = 0; i < SDL_GetNumRenderDrivers(); ++i) {
             }
         }
     }
-if (vid_active) {
+if (vid_is_active ()) {
     SDL_RendererInfo info;
 
     info.name = "";
@@ -2945,47 +2992,21 @@ if (vid_active) {
             fprintf (st, "      %s = %s\n", hints[i], SDL_GetHint (hints[i]));
         }
     }
-#if !defined (SIM_VIDEO_MAIN_LOOP)
-if (!vid_active)
-    SDL_Quit();
-#endif
 return SCPE_OK;
-}
-
-static t_stat _show_stat;
-static FILE *_show_st;
-static UNIT *_show_uptr;
-static int32_t _show_val;
-static const void *_show_desc;
-
-void vid_show_video_event (void)
-{
-_show_stat = _vid_show_video (_show_st, _show_uptr, _show_val, _show_desc);
 }
 
 t_stat vid_show_video (FILE* st, UNIT* uptr, int32_t val, const void* desc)
 {
-_show_stat = -1;
-_show_st = st;
-_show_uptr = uptr;
-_show_val = val;
-_show_desc = desc;
+vid_request_t req;
 
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.code = EVENT_SHOW;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (10);
-#else
-vid_show_video_event ();
-#endif
-while (_show_stat == -1)
-    SDL_Delay (20);
-return _show_stat;
+if (!SDL_AtomicGet (&vid_loop_running))                 /* no SDL thread: run here */
+    return _vid_show_video (st, uptr, val, desc);
+memset (&req, 0, sizeof (req));
+req.st = st;
+req.uptr = uptr;
+req.val = val;
+req.desc = desc;
+return vid_request (EVENT_SHOW, &req);
 }
 
 /* Read vptr's frame, at its native size, as ARGB8888 pixels. The frame
@@ -3028,7 +3049,7 @@ int stat;
 char *fullname = NULL;
 size_t fullname_size;
 
-if (!vid_active) {
+if (!vid_is_active ()) {
     sim_printf ("No video display is active\n");
     return SCPE_UDIS | SCPE_NOMESSAGE;
     }
@@ -3039,14 +3060,11 @@ if (!fullname)
 {
     SDL_Surface *sshot;
 
-    if (sim_end)
-        sshot = vid_sdl->create_rgb_surface (
-            0, vptr->vid_width, vptr->vid_height, 32, 0x00ff0000,
-            0x0000ff00, 0x000000ff, 0xff000000);
-    else
-        sshot = vid_sdl->create_rgb_surface (
-            0, vptr->vid_width, vptr->vid_height, 32, 0x0000ff00,
-            0x000ff000, 0xff000000, 0x000000ff);
+    /* ARGB8888 is a packed format: these masks apply to the 32-bit pixel
+       value, whatever the host byte order. */
+    sshot = vid_sdl->create_rgb_surface (
+        0, vptr->vid_width, vptr->vid_height, 32, 0x00ff0000,
+        0x0000ff00, 0x000000ff, 0xff000000);
     if (!sshot) {
         free(fullname);
         return SCPE_MEM;
@@ -3086,9 +3104,6 @@ else {
     return SCPE_OK;
     }
 }
-
-static t_stat _screenshot_stat;
-static const char *_screenshot_filename;
 
 /* Format the per-window screenshot name used by screenshot events. */
 static void vid_format_screenshot_name(char *name, size_t name_size,
@@ -3139,9 +3154,9 @@ if (name == NULL) {
     return SCPE_NXM;
     }
 for (vptr = &vid_first; vptr != NULL; vptr = vptr->next) {
-    if (vptr->vid_width == 0)
+    if (!vptr->vid_ready)                               /* not open */
         continue;
-    if (vid_active > 1)
+    if (SDL_AtomicGet (&vid_active) > 1)
         vid_format_screenshot_name (name, name_size, filename, i++, true);
     else
         vid_format_screenshot_name (name, name_size, filename, i, false);
@@ -3161,13 +3176,10 @@ t_stat sim_video_test_screenshot_displays(const char *filename)
 return vid_screenshot_displays (filename);
 }
 
-/* Test seam for the screenshot event handler without the SDL event queue. */
+/* Test seam: a screenshot request through the SDL event loop. */
 t_stat sim_video_test_screenshot_event(const char *filename)
 {
-_screenshot_stat = -1;
-_screenshot_filename = filename;
-vid_screenshot_event ();
-return _screenshot_stat;
+return vid_screenshot (filename);
 }
 
 /* Pattern pixel for the window probe: distinct for every (x, y) of a
@@ -3177,9 +3189,9 @@ static uint32_t probe_pixel (int x, int y)
     return 0xff000000u | ((uint32_t)(y & 0xfff) << 12) | (uint32_t)(x & 0xfff);
 }
 
-t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
-                                   int flags, int alpha_mode,
-                                   sim_video_fit_probe *probe)
+/* The body of sim_video_test_probe_window(), run on the SDL thread. */
+static t_stat vid_probe_window (uint32_t width, uint32_t height, int flags,
+                                int alpha_mode, sim_video_fit_probe *probe)
 {
     static VID_DISPLAY vptr_probe;
     VID_DISPLAY *vptr = &vptr_probe;
@@ -3189,6 +3201,8 @@ t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
 
     memset (vptr, 0, sizeof (*vptr));
     memset (probe, 0, sizeof (*probe));
+    if (!vid_init_video ())
+        return SCPE_OPENERR;
     strlcpy (vptr->vid_title, "probe", sizeof (vptr->vid_title));
     vptr->vid_flags = flags;
     vptr->vid_width = (int32_t)width;
@@ -3258,31 +3272,48 @@ t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
     return SCPE_OK;
 }
 
-void vid_screenshot_event (void)
+typedef struct {
+    uint32_t width, height;
+    int flags, alpha_mode;
+    sim_video_fit_probe *probe;
+    t_stat stat;
+} vid_probe_args_t;
+
+static void vid_probe_call (void *arg)
 {
-_screenshot_stat = vid_screenshot_displays (_screenshot_filename);
+    vid_probe_args_t *a = (vid_probe_args_t *)arg;
+
+    a->stat = vid_probe_window (a->width, a->height, a->flags, a->alpha_mode, a->probe);
+}
+
+t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
+                                   int flags, int alpha_mode,
+                                   sim_video_fit_probe *probe)
+{
+    vid_probe_args_t a = {width, height, flags, alpha_mode, probe, SCPE_IERR};
+    vid_request_t req;
+    t_stat stat;
+
+    if (!SDL_AtomicGet (&vid_loop_running)) {           /* no SDL thread: run here */
+        vid_probe_call (&a);
+        return a.stat;
+    }
+    memset (&req, 0, sizeof (req));
+    req.call = vid_probe_call;
+    req.call_arg = &a;
+    stat = vid_request (EVENT_CALL, &req);
+    return (stat == SCPE_OK) ? a.stat : stat;
 }
 
 t_stat vid_screenshot (const char *filename)
 {
-_screenshot_stat = -1;
-_screenshot_filename = filename;
+vid_request_t req;
 
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.code = EVENT_SCREENSHOT;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (10);
-#else
-vid_screenshot_event ();
-#endif
-while (_screenshot_stat == -1)
-    SDL_Delay (20);
-return _screenshot_stat;
+if (!SDL_AtomicGet (&vid_loop_running))                 /* no SDL thread: run here */
+    return vid_screenshot_displays (filename);
+memset (&req, 0, sizeof (req));
+req.filename = filename;
+return vid_request (EVENT_SCREENSHOT, &req);
 }
 
 #include <SDL_audio.h>
@@ -3349,7 +3380,7 @@ vid_beep_data = NULL;
 SDL_QuitSubSystem (SDL_INIT_AUDIO);
 }
 
-void vid_beep_event (void)
+static void vid_beep_event (void)
 {
 vid_beep_offset = 0;                /* reset to beginning of sample set */
 SDL_PauseAudio (0);                 /* Play sound */
@@ -3357,23 +3388,18 @@ SDL_PauseAudio (0);                 /* Play sound */
 
 void vid_beep (void)
 {
-#if defined (SIM_VIDEO_MAIN_LOOP)
-SDL_Event user_event;
-
-user_event.type = SDL_USEREVENT;
-user_event.user.code = EVENT_BEEP;
-user_event.user.data1 = NULL;
-user_event.user.data2 = NULL;
-while (SDL_PushEvent (&user_event) < 0)
-    sim_os_ms_sleep (10);
-#else
-vid_beep_event ();
-#endif
+if (!vid_post (NULL, EVENT_BEEP, NULL, NULL))
+    vid_beep_event ();                                  /* no SDL thread: beep here */
 SDL_Delay (vid_beep_duration + 100);/* Wait for sound to finish */
 }
 
 #else /* !(defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL)) */
 /* Non-implemented versions. */
+
+bool vid_is_active (void)
+{
+return false;
+}
 
 t_stat vid_open (DEVICE *dptr, const char *title, uint32_t width, uint32_t height, int flags)
 {

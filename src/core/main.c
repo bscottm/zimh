@@ -14,7 +14,7 @@ int main(int argc, char *argv[])
 {
 #if defined(USE_SIM_VIDEO) && defined(HAVE_LIBSDL) && \
     defined(SIM_VIDEO_MAIN_LOOP)
-    return vid_main(argc, argv);
+    return vid_main(argc, argv, scp_main);
 #else
     return scp_main(argc, argv);
 #endif

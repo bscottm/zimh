@@ -190,16 +190,19 @@ t_stat vid_register_gamepad_button_callback (VID_GAMEPAD_CALLBACK);
 t_stat vid_unregister_gamepad_motion_callback (VID_GAMEPAD_CALLBACK);
 t_stat vid_unregister_gamepad_button_callback (VID_GAMEPAD_CALLBACK);
 
-#if defined(SIM_VIDEO_MAIN_LOOP)
 /*
- * Process entry point for video builds that run the SDL event loop on the
- * process main thread.  Starts scp_main(argc, argv) in a separate thread,
- * services SDL events on the calling thread until SCP exits, then shuts SDL
- * down.  Must be called from the process main thread, once, by main().
- * Returns SCP's exit status.
+ * Process entry point for video builds, which run the SDL event loop on
+ * the process main thread.  Starts sim_main(argc, argv) -- scp_main() in
+ * a simulator, the test runner in a unit test -- on a thread with an 8 MB
+ * stack, services SDL events on the calling thread until sim_main returns,
+ * then shuts SDL down.  If SDL's event loop or the thread cannot be
+ * started, runs sim_main on the calling thread with video disabled.  Must
+ * be called once, from the process main thread.  Returns sim_main's exit
+ * status.  main() calls it only when SIM_VIDEO_MAIN_LOOP is defined; in
+ * other video builds no event loop runs and video windows cannot open.
  */
-int vid_main (int argc, char *argv[]);
-#endif
+typedef int (*VID_SIM_MAIN)(int argc, char *argv[]);
+int vid_main (int argc, char *argv[], VID_SIM_MAIN sim_main);
 
 t_stat vid_close (void);
 t_stat vid_poll_kb (SIM_KEY_EVENT *ev);
@@ -219,7 +222,7 @@ t_stat vid_screenshot (const char *filename);
 bool vid_is_fullscreen (void);
 t_stat vid_set_fullscreen (bool flag);
 
-extern int vid_active;
+bool vid_is_active (void);                              /* any video window open? */
 void vid_set_cursor_position (int32_t x, int32_t y);    /* cursor position (set by calling code) */
 void vid_set_window_size (VID_DISPLAY *vptr, int32_t x, int32_t y);        /* window size (set by calling code) */
 void vid_render_set_logical_size (VID_DISPLAY *vptr, int32_t w, int32_t h);

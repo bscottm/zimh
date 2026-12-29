@@ -272,17 +272,6 @@ static void test_screenshot_name_preserves_current_suffix_rules(void **state)
     assert_string_equal(name, "screen3");
 }
 
-/* Skip tests that open a real SDL window.  vid_open() needs the SDL event
-   loop running on the process main thread (SIM_VIDEO_MAIN_LOOP), which a
-   unit test does not have, or the vid_thread path, which freezes on CI.
-   Stage 2 of projects/VIDEO_MIGRATION.md gives the window-open handshake a
-   fake-SDL seam; re-enable these then. */
-static void skip_real_window_test(void)
-{
-    print_message("needs a fake-SDL window-open handshake "
-                  "(projects/VIDEO_MIGRATION.md stage 2)\n");
-    skip();
-}
 
 static void test_screenshot_direct_path_reports_surface_allocation_failure(
     void **state)
@@ -291,8 +280,6 @@ static void test_screenshot_direct_path_reports_surface_allocation_failure(
 
     (void)state;
 
-    skip_real_window_test();
-    use_dummy_sdl_drivers();
     remove(path);
 
     assert_int_equal(vid_open(NULL, "screenshot", 16, 16, 0), SCPE_OK);
@@ -311,8 +298,6 @@ test_screenshot_event_handler_reports_surface_allocation_failure(void **state)
 
     (void)state;
 
-    skip_real_window_test();
-    use_dummy_sdl_drivers();
     remove(path);
 
     assert_int_equal(vid_open(NULL, "screenshot", 16, 16, 0), SCPE_OK);
@@ -334,23 +319,6 @@ static void test_screenshot_direct_path_reports_no_display(void **state)
                      SCPE_UDIS | SCPE_NOMESSAGE);
 }
 
-/* Start SDL video with the dummy driver, whose one display is 1024x768
-   with no task bar and no window decorations. */
-static int setup_dummy_video(void **state)
-{
-    (void)state;
-
-    use_dummy_sdl_drivers();
-    return SDL_InitSubSystem(SDL_INIT_VIDEO) == 0 ? 0 : -1;
-}
-
-static int teardown_dummy_video(void **state)
-{
-    (void)state;
-
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    return 0;
-}
 
 static void test_window_that_fits_keeps_native_size(void **state)
 {
@@ -466,7 +434,7 @@ static int teardown_gamepad_callbacks(void **state)
     (void)state;
 
     sim_video_reset_test_hooks();
-    vid_active = 0;
+    sim_video_test_set_active(0);
     return 0;
 }
 
@@ -513,7 +481,7 @@ static void test_late_gamepad_registration_initializes_controllers_once(
 {
     (void)state;
 
-    vid_active = 1;
+    sim_video_test_set_active(1);
 
     assert_int_equal(
         vid_register_gamepad_motion_callback(dummy_gamepad_callback),
@@ -715,9 +683,235 @@ static void test_gamepad_events_reach_registered_callbacks(void **state)
 #endif
 }
 
-int main(int argc, char *argv[])
+/* --- Event loop on the main thread (stage 2) -------------------------- */
+
+static SDL_threadID loop_thread_seen;
+
+static void record_thread(void *arg)
 {
+    (void)arg;
+    loop_thread_seen = SDL_ThreadID();
+}
+
+static void test_tests_run_beside_the_event_loop(void **state)
+{
+    (void)state;
+
+    /* main() handed the process main thread to vid_main(), which runs
+       these tests on the simulator thread. */
+    loop_thread_seen = 0;
+    assert_int_equal(sim_video_test_call(record_thread, NULL), SCPE_OK);
+    assert_true(loop_thread_seen != 0);
+    assert_true(loop_thread_seen != SDL_ThreadID());
+}
+
+static int use_big_stack(void *arg)
+{
+    /* 6 MB of stack: more than any platform's default thread stack. */
+    volatile char big[6 * 1024 * 1024];
+
+    (void)arg;
+    big[0] = 1;
+    big[sizeof(big) - 1] = 2;
+    return big[0] + big[sizeof(big) - 1];
+}
+
+static void test_simulator_thread_has_an_8mb_stack(void **state)
+{
+    int result = 0;
+
+    (void)state;
+
+    assert_true(sim_video_test_run_thread(use_big_stack, NULL, &result));
+    assert_int_equal(result, 3);
+}
+
+static size_t thread_stack_sizes[4];
+static int thread_starts;
+
+static SDL_Thread *fake_create_thread(SDL_ThreadFunction fn, const char *name,
+                                      size_t stack_size, void *data)
+{
+    if (thread_starts < 4)
+        thread_stack_sizes[thread_starts] = stack_size;
+    thread_starts++;
+    if (stack_size != 0)
+        return NULL; /* no custom stacks here */
+    return SDL_CreateThread(fn, name, data);
+}
+
+static SDL_Thread *failing_create_thread(SDL_ThreadFunction fn,
+                                         const char *name, size_t stack_size,
+                                         void *data)
+{
+    (void)fn;
+    (void)name;
+    (void)stack_size;
+    (void)data;
+    thread_starts++;
+    return NULL;
+}
+
+static int return_seven(void *arg)
+{
+    (void)arg;
+    return 7;
+}
+
+static void test_thread_falls_back_to_the_default_stack(void **state)
+{
+    sim_video_sdl_hooks hooks = fake_sdl_hooks;
+    int result = 0;
+
+    (void)state;
+
+    hooks.create_thread = fake_create_thread;
+    thread_starts = 0;
+    sim_video_set_test_sdl_hooks(&hooks);
+    assert_true(sim_video_test_run_thread(return_seven, NULL, &result));
+    assert_int_equal(result, 7);
+    assert_int_equal(thread_starts, 2);
+    assert_int_equal(thread_stack_sizes[0], 8 * 1024 * 1024);
+    assert_int_equal(thread_stack_sizes[1], 0);
+}
+
+static void test_thread_start_failure_is_reported(void **state)
+{
+    sim_video_sdl_hooks hooks = fake_sdl_hooks;
+    int result = 0;
+
+    (void)state;
+
+    hooks.create_thread = failing_create_thread;
+    thread_starts = 0;
+    sim_video_set_test_sdl_hooks(&hooks);
+    assert_false(sim_video_test_run_thread(return_seven, NULL, &result));
+    assert_int_equal(thread_starts, 2);
+}
+
+static void test_every_event_code_has_a_handler(void **state)
+{
+    int count = sim_video_test_event_count();
+
+    (void)state;
+
+    for (int code = 1; code < count; code++)
+        assert_non_null(sim_video_test_event_name(code));
+    assert_null(sim_video_test_event_name(0));
+    assert_null(sim_video_test_event_name(count));
+    assert_string_equal(sim_video_test_event_name(1), "REDRAW");
+}
+
+static void test_open_and_close_through_the_loop(void **state)
+{
+    VID_DISPLAY *a = NULL, *b = NULL;
+
+    (void)state;
+
+    assert_false(vid_is_active());
+    assert_int_equal(vid_open_window(&a, NULL, "a", 64, 48, 0), SCPE_OK);
+    assert_non_null(a);
+    assert_true(vid_is_active());
+    assert_int_equal(vid_open_window(&b, NULL, "b", 32, 32, 0), SCPE_OK);
+
+    assert_int_equal(vid_close_window(a), SCPE_OK);
+    assert_true(vid_is_active()); /* b is still open */
+    assert_int_equal(vid_close_window(b), SCPE_OK);
+    assert_false(vid_is_active());
+    free(a);
+    free(b);
+}
+
+static void test_draw_after_close_is_discarded(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t pixels[4] = {0};
+
+    (void)state;
+
+    assert_int_equal(vid_open_window(&w, NULL, "w", 16, 16, 0), SCPE_OK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    /* A late draw and refresh for the closed window reach the loop and
+       are dropped there, payload freed. */
+    vid_draw_window(w, 0, 0, 2, 2, pixels);
+    vid_refresh_window(w);
+    assert_int_equal(sim_video_test_call(record_thread, NULL), SCPE_OK);
+    assert_false(vid_is_active());
+    free(w);
+}
+
+static void test_show_video_runs_on_the_loop(void **state)
+{
+    FILE *f = tmpfile();
+    char text[4096];
+    size_t n;
+
+    (void)state;
+
+    assert_non_null(f);
+    assert_int_equal(vid_show_video(f, NULL, 0, NULL), SCPE_OK);
+    rewind(f);
+    n = fread(text, 1, sizeof(text) - 1, f);
+    text[n] = '\0';
+    fclose(f);
+    assert_non_null(strstr(text, "Video support using SDL"));
+    assert_non_null(strstr(text, "main process thread"));
+}
+
+static void test_screenshot_captures_what_was_drawn(void **state)
+{
+    const char *path = "zimh-unit-video-screenshot.bmp";
+    uint32_t pixels[16 * 16];
+    SDL_Surface *shot;
+    uint8_t r, g, b;
+    uint8_t *row;
+    uint32_t px = 0;
+
+    (void)state;
+
+    remove(path);
+    assert_int_equal(vid_open(NULL, "screenshot", 16, 16, 0), SCPE_OK);
+    for (int i = 0; i < 16 * 16; i++)
+        pixels[i] = vid_map_rgb((uint8_t)(i * 7), (uint8_t)i, 0x40);
+    vid_draw(0, 0, 16, 16, pixels);
+    vid_refresh();
+    assert_int_equal(vid_screenshot(path), SCPE_OK);
+
+    shot = SDL_LoadBMP(path);
+    assert_non_null(shot);
+    assert_int_equal(shot->w, 16);
+    assert_int_equal(shot->h, 16);
+    /* Pixel (3, 5); BMP rows load top-down. */
+    row = (uint8_t *)shot->pixels + 5 * shot->pitch;
+    memcpy(&px, row + 3 * shot->format->BytesPerPixel,
+           shot->format->BytesPerPixel);
+    SDL_GetRGB(px, shot->format, &r, &g, &b);
+    assert_int_equal(r, (uint8_t)((5 * 16 + 3) * 7));
+    assert_int_equal(g, (uint8_t)(5 * 16 + 3));
+    assert_int_equal(b, 0x40);
+    SDL_FreeSurface(shot);
+}
+
+static int run_tests(int argc, char *argv[])
+{
+    (void)argc;
+    (void)argv;
+
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test(test_tests_run_beside_the_event_loop),
+        cmocka_unit_test(test_simulator_thread_has_an_8mb_stack),
+        cmocka_unit_test_teardown(test_thread_falls_back_to_the_default_stack,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_thread_start_failure_is_reported,
+                                  teardown_video_window),
+        cmocka_unit_test(test_every_event_code_has_a_handler),
+        cmocka_unit_test_teardown(test_open_and_close_through_the_loop,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_draw_after_close_is_discarded,
+                                  teardown_video_window),
+        cmocka_unit_test(test_show_video_runs_on_the_loop),
+        cmocka_unit_test_teardown(test_screenshot_captures_what_was_drawn,
+                                  teardown_video_window),
         cmocka_unit_test(test_key_name_formats_known_and_unknown_keys),
         cmocka_unit_test(test_window_title_combines_simulator_and_window_title),
         cmocka_unit_test(test_screenshot_name_preserves_current_suffix_rules),
@@ -729,24 +923,12 @@ int main(int argc, char *argv[])
             teardown_video_window),
         cmocka_unit_test_teardown(test_screenshot_direct_path_reports_no_display,
                                   teardown_video_window),
-        cmocka_unit_test_setup_teardown(test_window_that_fits_keeps_native_size,
-                                        setup_dummy_video,
-                                        teardown_dummy_video),
-        cmocka_unit_test_setup_teardown(test_tall_window_shrinks_to_fit_display,
-                                        setup_dummy_video,
-                                        teardown_dummy_video),
-        cmocka_unit_test_setup_teardown(
-            test_wide_frame_shrinks_with_its_aspect_ratio, setup_dummy_video,
-            teardown_dummy_video),
-        cmocka_unit_test_setup_teardown(test_shrunk_resizable_window_still_fits,
-                                        setup_dummy_video,
-                                        teardown_dummy_video),
-        cmocka_unit_test_setup_teardown(
-            test_blended_frame_accumulates_in_render_target, setup_dummy_video,
-            teardown_dummy_video),
-        cmocka_unit_test_setup_teardown(test_bad_alpha_mode_is_rejected,
-                                        setup_dummy_video,
-                                        teardown_dummy_video),
+        cmocka_unit_test_teardown(test_window_that_fits_keeps_native_size, teardown_video_window),
+        cmocka_unit_test_teardown(test_tall_window_shrinks_to_fit_display, teardown_video_window),
+        cmocka_unit_test_teardown(test_wide_frame_shrinks_with_its_aspect_ratio, teardown_video_window),
+        cmocka_unit_test_teardown(test_shrunk_resizable_window_still_fits, teardown_video_window),
+        cmocka_unit_test_teardown(test_blended_frame_accumulates_in_render_target, teardown_video_window),
+        cmocka_unit_test_teardown(test_bad_alpha_mode_is_rejected, teardown_video_window),
         cmocka_unit_test_teardown(test_gamepad_callbacks_register_before_open,
                                   teardown_gamepad_callbacks),
         cmocka_unit_test_teardown(test_gamepad_callbacks_unregister,
@@ -772,4 +954,13 @@ int main(int argc, char *argv[])
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);
+}
+
+/* Like a simulator, hand the main thread to the SDL event loop and run
+   the tests on the simulator thread. The dummy drivers give one
+   1024x768 display without window decorations, and no audio. */
+int main(int argc, char *argv[])
+{
+    use_dummy_sdl_drivers();
+    return vid_main(argc, argv, run_tests);
 }

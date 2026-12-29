@@ -36,6 +36,9 @@ typedef struct {
     SDL_Surface *(*create_rgb_surface)(Uint32 flags, int width, int height,
                                        int depth, Uint32 rmask, Uint32 gmask,
                                        Uint32 bmask, Uint32 amask);
+    /* Start a thread; stack_size 0 means the default stack. */
+    SDL_Thread *(*create_thread)(SDL_ThreadFunction fn, const char *name,
+                                 size_t stack_size, void *data);
 } sim_video_sdl_hooks;
 
 /* Install SDL hooks for deterministic video gamepad unit tests. */
@@ -73,6 +76,24 @@ typedef struct {
 t_stat sim_video_test_probe_window(uint32_t width, uint32_t height,
                                    int flags, int alpha_mode,
                                    sim_video_fit_probe *probe);
+
+/* Set the open-window count that vid_is_active() reports. */
+void sim_video_test_set_active(int count);
+
+/* Start fn(data) on a thread the way vid_main() starts the simulator
+   thread (8 MB stack, falling back to the default stack), wait for it
+   and store its result in *result.  Returns false if no thread could
+   be started. */
+bool sim_video_test_run_thread(int (*fn)(void *), void *data, int *result);
+
+/* Run fn(arg) on the SDL event loop thread and wait for it to finish.
+   Returns SCPE_OPENERR if no event loop is running. */
+t_stat sim_video_test_call(void (*fn)(void *), void *arg);
+
+/* The dispatch table's name for user event code, or NULL if it has no
+   entry; and the number of codes (valid codes are 1 to count - 1). */
+const char *sim_video_test_event_name(int code);
+int sim_video_test_event_count(void);
 
 /* Exercise controller setup and cleanup without opening a real video window. */
 void sim_video_test_setup_gamepad_controllers(DEVICE *dev);

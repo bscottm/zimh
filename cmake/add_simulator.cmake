@@ -123,13 +123,14 @@ function(build_simcore _targ)
             # It's the video library
             target_sources(${lib} PRIVATE ${SIM_VIDEO_SOURCES})
             target_link_libraries(${lib} PUBLIC simh_video)
-            if (WIN32 OR (CMAKE_HOST_APPLE AND NOT SIMH_BESM6_SDL_HACK))
+            if (WIN32 OR NOT SIMH_BESM6_SDL_HACK)
                 ## SIM_VIDEO_MAIN_LOOP: the SDL event loop owns the process main
-                ## thread and SCP runs in its own thread (see vid_main()).
-                ## Windows got this implicitly from SDL_main.h before
-                ## SDL_MAIN_HANDLED was defined; macOS requires it. The BESM6
-                ## SDL hack is temporary: BESM6 drives SDL directly. Making this
-                ## unconditional is stage 2 of projects/VIDEO_MIGRATION.md.
+                ## thread and SCP runs in its own thread (see vid_main()), on
+                ## every platform. The exception is the temporary BESM6 SDL
+                ## hack: the BESM6 panel drives SDL directly from SCP's thread,
+                ## so outside Windows (where SDL windows belong to the thread
+                ## that made them) BESM6 keeps SCP on the main thread and has
+                ## no vid_* windows.
                 target_compile_definitions("${lib}" PUBLIC SIM_VIDEO_MAIN_LOOP)
             endif ()
         endif ()
