@@ -206,11 +206,11 @@ Pinned down by `tests/unit/src/components/display/test_display.c`:
       points are still lit. After re-init, every point decays early
       (by the stale amount, on every step) until the screen goes dark.
       Fixed in stage 0: `display_init()` resets it.
-- [ ] Off-by-one between plotting and aging: `intensify()` and
+- [x] (stage 7) Off-by-one between plotting and aging: `intensify()` and
       `display_repaint()` draw `colors[..][ttl - 1]`, `display_age()`
       draws `colors[..][--ttl]`. The first aging step redraws the plot
       color, and a repaint shows points one step dimmer than their last
-      aging draw.
+      aging draw. Now age a is always `colors[..][NTTL - 1 - a]`.
 - [ ] A failed `display_init()` (unknown type or `ws_init` failure)
       disables the display for the life of the process (`init_failed`
       is never cleared).
@@ -219,16 +219,16 @@ Pinned down by `tests/unit/src/components/display/test_display.c`:
       the next one up.
 - [ ] `display_point()` does not range-check `level`; an out-of-range
       level indexes past the color table.
-- [ ] `refresh_elapsed` counts `display_age()` calls, not
+- [x] (stage 7) `refresh_elapsed` counts `display_age()` calls, not
       `DELAY_UNIT`s, so the sync rate depends on how often a simulator
-      calls `display_age()`.
+      calls `display_age()`. The step clock now counts microseconds.
 
 ### scp.c (SHOW VERSION)
 
-- [ ] pthread stack-size report reads a fresh default attribute
+- [x] (stage 6) pthread stack-size report reads a fresh default attribute
       object, not the running thread. Use `pthread_getattr_np` (Linux)
       or `pthread_get_stacksize_np` (macOS).
-- [ ] Windows stack-size report prints `ULONG_PTR` with `%lu`.
+- [x] (stage 6) Windows stack-size report prints `ULONG_PTR` with `%lu`.
 
 ## Stages
 
@@ -390,8 +390,8 @@ Known limits, for later stages:
       bits). Colors map arithmetically (frames are always ARGB8888), so
       `vid_map_rgb()` works with no window open and `vid_format` (and
       its leak) is gone.
-- [ ] Deviation: `display.c` does **not** run its aging pass through
-      the frame callback yet. Its delta queue is touched by the
+- [x] (stage 7 did it) Deviation: `display.c` does **not** run its
+      aging pass through the frame callback yet. Its delta queue is touched by the
       simulator thread on every `display_point()`, so running
       `display_age()` on the SDL thread would need a lock around a data
       structure that stage 7 deletes. Stage 7 builds the tile design on
@@ -506,28 +506,90 @@ every sync (stage 7's tiles replace it).
 
 ### Stage 6: Leftovers
 
-- [ ] SHOW VERSION: simulator thread stack size (fixed as above).
-- [ ] `tt2500_tv.c` "VVID" debug flag.
+- [x] SHOW VERSION reports the running thread's stack, through
+      `sim_os_thread_stack_size()` in `src/lib/sim_threads.c`:
+      `GetCurrentThreadStackLimits` (Windows), `pthread_getattr_np`
+      (Linux), `pthread_attr_get_np` (FreeBSD),
+      `pthread_get_stacksize_np` (macOS); elsewhere it says "unknown".
+      It prints "Simulator executing in its own thread" when
+      `vid_sim_has_own_thread()` (the caller runs beside `vid_main()`'s
+      event loop). Unlike 1bd72e77 the stack line is printed for every
+      threaded (`SIM_ASYNCH_IO`) build, not only video ones.
+- [x] `tt2500_tv.c` "VVID" debug flag.
+
+Tests: `unit-thread-ops` (this thread; a new thread made with a 3 MB
+stack reports 3 MB, not the default; the SHOW VERSION line) and
+`unit-sim-video-sdl` (the tests, on `vid_main()`'s simulator thread,
+see their own thread and an 8 MB stack; the loop thread does not).
 
 ### Stage 7: Tile-Based Phosphor Decay
 
-Separate design note to be written during stage 3. Summary of the
-agreed direction:
+- [x] Per pixel, one packed `uint32_t` stamp (`_Atomic`): 24-bit step
+      lit on, a lit bit, 6-bit level, 1-bit color; 0 is dark. Stamps
+      are rounded to the step clock, so all pixels change decay step
+      together (a point plotted late in a step dims as early as one
+      plotted at its start, at most one step sooner than before).
+- [x] The step clock (`now_step`) is advanced by `display_age()` every
+      `refresh_interval` `DELAY_UNIT`s of simulated time, counted in
+      microseconds. A stopped simulator freezes the display. Each call
+      that completes a step polls for input once (it used to poll and
+      upload the whole frame).
+- [x] The simulator thread only stores the stamp (relaxed) and sets
+      the 32x32 tile's dirty flag (release). Plotting costs a load and
+      two stores; aging costs nothing on the simulator thread.
+- [x] `display_frame()`, the `vid_set_frame_callback()` callback (10 ms,
+      SDL thread), takes the dirty flags (acquire), and redraws dirty
+      tiles, plus every active tile when the clock has moved, from the
+      precomputed color table, with one `ws_draw()` per tile. Tiles
+      with nothing lit leave the active list (dense array, swap-remove;
+      no heap, since every tile ages on the shared clock). Dark pixels'
+      stamps are cleared with a compare-and-swap that loses to a new
+      plot, so idle stamps cannot alias when the clock wraps.
+- [x] A stamp made after the frame read the clock counts as new rather
+      than 16 million steps old.
+- [x] `ws.h`: `ws_display_point()`/`ws_sync()` are replaced by
+      `ws_set_frame_callback()` and `ws_draw()` (window coordinates,
+      top-left origin: stamps are stored in screen order). `sim_ws.c`
+      uses the per-window API (`vid_open_window()` and friends) to have
+      a window for the callback, no longer keeps its own frame copy,
+      and clears the window at open.
+- [x] `display_close()` removes the callback (synchronous, so the frame
+      function has stopped) before closing the window and freeing the
+      stamps. A failure to install it fails `display_init()`.
+- [x] `display_repaint()` marks every tile dirty. `display_sync()` only
+      polls. `display_is_blank()` compares the clock with the latest
+      plot's step.
 
-- Per pixel, one packed `uint32_t`: 24-bit time lit (in `DELAY_UNIT`s,
-  wraparound-safe), 7-bit level, 1-bit color. Stamps are rounded to
-  the step clock so all pixels change decay step together.
-- The simulator thread only stores the stamp (relaxed atomic) and sets
-  the 32x32 tile's dirty bit (release).
-- On each step-clock expiry, an event on the SDL thread recomputes
-  active tiles from the existing precomputed color table and uploads
-  only those tiles. Dirty tiles are recomposed on the next frame.
-- Active tiles are a dense array with swap-remove; no heap is needed
-  because every active tile ages on the shared step clock.
-- Decay is driven by simulated time (`sim_now`), so a stopped
-  simulator freezes the display.
+Kept on purpose: the "brighten if recently drawn" experiment and its
+alternation (pinned by a test), and the global `init_failed`.
+
+Tests (`unit-display`, rewritten, 50 tests): stamp packing, step age
+wraparound and future stamps, the clock in simulated microseconds and
+its wrap, one color per step for the whole lifetime, tiles drawn only
+when changed, swap removal across three tiles going dark in turn, edge
+tiles clipped (LINC 512x511), a frozen clock, repaint, stamp clearing,
+close ordering, and a two-thread stress test (plotting races at least
+50 frames; afterwards the frame must match the stamps exactly).
+Mutations (no swap fix-up, no stamp clearing, no future-stamp rule, no
+dirty mark, forward iteration while removing, no y flip) each fail 2 to
+50 tests. `unit-sim-ws` covers the window API, `ws_draw()` and the
+callback adapter. A PDP-1 run (dummy SDL driver, `dpy` at the origin in
+a loop) screenshots one lit pixel at the window center.
+
+Not done here: `test.c` (not built) still calls `ws_display_point()`.
 
 ## Related Issues Found
+
+- [ ] Nothing frees the `VID_DISPLAY` that `vid_open_window()`
+      allocates: `vid_close_window()` does not, and its callers
+      (`s100_dazzler.c`, `ka10_dd.c`, `kx10_dpy.c`, `pdp11_tv.c`,
+      `tt2500_tv.c`) just drop the pointer. `sim_ws.c` frees its own.
+      Either `vid_close_window()` should take a `VID_DISPLAY **` and
+      free, or every caller should.
+- [ ] Unverified since stage 2: a display window closed by the user
+      (window manager close) may leave `sim_ws.c` and `display.c`
+      believing it is open (the old "BUGS" note in `sim_ws.c`). Needs a
+      test.
 
 - [ ] `src/include/sim_platform.h:16` defines `WINDOWS_LEAN_AND_MEAN`;
       Windows expects `WIN32_LEAN_AND_MEAN`, so it has no effect.
