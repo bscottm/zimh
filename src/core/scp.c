@@ -5238,6 +5238,11 @@ if (flag) {
     fprintf (st, "\n        Memory Pointer Size: %d bits", (int)sizeof(dptr)*8);
     fprintf (st, "\n        %s", sim_toffset_64 ? "Large File (>2GB) support" : "No Large File support");
     fprintf (st, "\n        SDL Video support: %s", vid_version());
+    if (vid_sim_has_own_thread ())
+        fprintf (st, "\n        Simulator executing in its own thread (SDL event loop on the main thread)");
+#if defined (SIM_ASYNCH_IO)                             /* sim_threads.h comes with AIO */
+    sim_fprint_thread_stack (st);
+#endif
     sim_fprint_regex_support (st);
     fprintf (st, "\n        OS clock resolution: %dms", os_tick_size);
     fprintf (st, "\n        Time taken by msleep(1): %dms", os_ms_sleep_1);

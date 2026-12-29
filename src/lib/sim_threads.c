@@ -531,6 +531,52 @@ void sim_fprint_cpu_affinity(FILE *st)
                              &sdl_set);
 }
 
+bool sim_os_thread_stack_size(size_t *size)
+{
+#if defined(_WIN32)
+    ULONG_PTR low, high;
+
+    GetCurrentThreadStackLimits(&low, &high);
+    *size = (size_t)(high - low);
+    return true;
+#elif defined(__APPLE__)
+    *size = pthread_get_stacksize_np(pthread_self());
+    return *size != 0;
+#elif defined(__linux__) || defined(__FreeBSD__)
+    pthread_attr_t attr;
+    size_t stack_size = 0;
+    int err;
+
+#    if defined(__linux__)
+    err = pthread_getattr_np(pthread_self(), &attr);
+#    else
+    if ((err = pthread_attr_init(&attr)) == 0 && (err = pthread_attr_get_np(pthread_self(), &attr)) != 0)
+        pthread_attr_destroy(&attr);
+#    endif
+    if (err != 0)
+        return false;
+    err = pthread_attr_getstacksize(&attr, &stack_size);
+    pthread_attr_destroy(&attr);
+    if (err != 0 || stack_size == 0)
+        return false;
+    *size = stack_size;
+    return true;
+#else
+    (void)size;
+    return false;
+#endif
+}
+
+void sim_fprint_thread_stack(FILE *st)
+{
+    size_t size;
+
+    if (sim_os_thread_stack_size(&size))
+        fprintf(st, "\n        Simulator thread stack size: %zuK", size / 1024);
+    else
+        fprintf(st, "\n        Simulator thread stack size: unknown on this host");
+}
+
 //=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=
 // DRY utility functions:
 //=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=~=

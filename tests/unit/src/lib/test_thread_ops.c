@@ -414,6 +414,71 @@ static void test_fprint_cpu_affinity_reports_host(void **state)
     free(text);
     fclose(st);
 }
+
+/* The running thread's stack size is known and plausible. */
+static void test_thread_stack_size_of_this_thread(void **state)
+{
+    size_t size = 0;
+
+    (void)state;
+
+    assert_true(sim_os_thread_stack_size(&size));
+    assert_true(size >= 64 * 1024);
+}
+
+#define ODD_STACK_SIZE (3u * 1024u * 1024u)
+
+/* Report the stack size seen from inside a new thread. */
+static THREAD_FUNC_DEFN(report_stack_size)
+{
+    size_t *size = arg;
+
+    if (!sim_os_thread_stack_size(size))
+        *size = 0;
+    return THREAD_FUNC_RETURN(NULL);
+}
+
+/* A thread made with a 3 MB stack reports that stack, not the default
+ * attribute's (the open-simh SHOW VERSION reported the default). Windows may
+ * round the reservation up to the next megabyte. */
+static void test_thread_stack_size_of_a_new_thread(void **state)
+{
+    pthread_attr_t attr;
+    pthread_t thread;
+    size_t size = 0;
+
+    (void)state;
+
+    assert_int_equal(pthread_attr_init(&attr), 0);
+    assert_int_equal(pthread_attr_setstacksize(&attr, ODD_STACK_SIZE), 0);
+    assert_int_equal(pthread_create(&thread, &attr, report_stack_size, &size), 0);
+    pthread_attr_destroy(&attr);
+    assert_int_equal(pthread_join(thread, NULL), 0);
+
+    assert_true(size >= ODD_STACK_SIZE);
+    assert_true(size <= ODD_STACK_SIZE + 1024 * 1024);
+}
+
+/* The SHOW VERSION line gives the running thread's stack in KB. */
+static void test_fprint_thread_stack(void **state)
+{
+    FILE *st = sim_tmpfile();
+    char expected[80];
+    size_t size = 0;
+    char *text;
+
+    (void)state;
+    assert_non_null(st);
+    assert_true(sim_os_thread_stack_size(&size));
+
+    sim_fprint_thread_stack(st);
+    text = read_back(st);
+    snprintf(expected, sizeof(expected), "\n        Simulator thread stack size: %zuK", size / 1024);
+    assert_string_equal(text, expected);
+    free(text);
+    fclose(st);
+}
+
 /* Test group setup/teardown (if needed) */
 static int group_setup(void **state)
 {
@@ -439,6 +504,9 @@ int main(void)
         cmocka_unit_test(test_claim_cpu_is_exclusive),        cmocka_unit_test(test_partition_caps_io_cpus),
         cmocka_unit_test(test_cpu_set_format),
         cmocka_unit_test(test_fprint_cpu_partition),          cmocka_unit_test(test_fprint_cpu_affinity_reports_host),
+        cmocka_unit_test(test_thread_stack_size_of_this_thread),
+        cmocka_unit_test(test_thread_stack_size_of_a_new_thread),
+        cmocka_unit_test(test_fprint_thread_stack),
     };
 
     return cmocka_run_group_tests(tests, group_setup, group_teardown);

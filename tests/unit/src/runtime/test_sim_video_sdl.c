@@ -3,6 +3,7 @@
 
 #include "test_cmocka.h"
 
+#include "sim_threads.h"
 #include "sim_video_internal.h"
 
 static void use_dummy_sdl_drivers(void)
@@ -730,6 +731,30 @@ static void test_simulator_thread_has_an_8mb_stack(void **state)
     assert_int_equal(result, 3);
 }
 
+static bool own_thread_on_loop;
+
+static void check_not_own_thread(void *arg)
+{
+    (void)arg;
+    own_thread_on_loop = vid_sim_has_own_thread();
+}
+
+/* SHOW VERSION's view: these tests run on the simulator thread that
+   vid_main() started, so it has its own thread with an 8 MB stack (or
+   more, if the host rounds up). */
+static void test_show_version_sees_the_simulator_thread(void **state)
+{
+    size_t size = 0;
+
+    (void)state;
+
+    assert_true(vid_sim_has_own_thread());
+    assert_true(sim_os_thread_stack_size(&size));
+    assert_true(size >= 8u * 1024u * 1024u);
+    assert_int_equal(sim_video_test_call(check_not_own_thread, NULL), SCPE_OK);
+    assert_false(own_thread_on_loop);
+}
+
 static size_t thread_stack_sizes[4];
 static int thread_starts;
 
@@ -1173,6 +1198,7 @@ static int run_tests(int argc, char *argv[])
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_tests_run_beside_the_event_loop),
         cmocka_unit_test(test_simulator_thread_has_an_8mb_stack),
+        cmocka_unit_test(test_show_version_sees_the_simulator_thread),
         cmocka_unit_test_teardown(test_thread_falls_back_to_the_default_stack,
                                   teardown_video_window),
         cmocka_unit_test_teardown(test_thread_start_failure_is_reported,

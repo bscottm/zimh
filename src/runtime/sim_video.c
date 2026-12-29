@@ -616,6 +616,13 @@ static bool vid_on_loop_thread (void)
 return SDL_AtomicGet (&vid_loop_running) && (SDL_ThreadID () == vid_loop_thread);
 }
 
+/* True when the caller runs beside a running SDL event loop, as the
+   simulator thread that vid_main() started does (for SHOW VERSION). */
+bool vid_sim_has_own_thread (void)
+{
+return SDL_AtomicGet (&vid_loop_running) && (SDL_ThreadID () != vid_loop_thread);
+}
+
 /* Post a user event to the SDL thread, waiting (up to a few seconds)
    while SDL's event queue is full.  Returns false, without posting, if
    no event loop is running or SDL refuses the event. */
@@ -3615,6 +3622,11 @@ return (vid_beep_tone != NULL) ? vid_beep_machine.tone_len : 0;
 /* Non-implemented versions. */
 
 bool vid_is_active (void)
+{
+return false;
+}
+
+bool vid_sim_has_own_thread (void)
 {
 return false;
 }

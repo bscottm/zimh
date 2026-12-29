@@ -223,6 +223,7 @@ bool vid_is_fullscreen (void);
 t_stat vid_set_fullscreen (bool flag);
 
 bool vid_is_active (void);                              /* any video window open? */
+bool vid_sim_has_own_thread (void);                     /* on vid_main()'s simulator thread? */
 void vid_set_cursor_position (int32_t x, int32_t y);    /* cursor position (set by calling code) */
 void vid_set_window_size (VID_DISPLAY *vptr, int32_t x, int32_t y);        /* window size (set by calling code) */
 void vid_render_set_logical_size (VID_DISPLAY *vptr, int32_t w, int32_t h);

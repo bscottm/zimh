@@ -269,6 +269,14 @@ extern void sim_fprint_cpu_partition(FILE *st, int cpu_count, bool can_pin, cons
                                      const sim_cpu_set_t *main_set, const sim_cpu_set_t *io_set,
                                      const sim_cpu_set_t *sdl_set);
 
+/* The calling thread's stack size in bytes (on Windows, its reservation).
+ * Returns false, leaving *size alone, where the host cannot tell. */
+extern bool sim_os_thread_stack_size(size_t *size);
+
+/* Print the calling thread's stack size for SHOW VERSION, as one line that
+ * starts with a newline and eight spaces. */
+extern void sim_fprint_thread_stack(FILE *st);
+
 /* Upper-level CPU affinity functions */
 extern void sim_set_io_thread_affinity(void);
 extern void sim_set_main_thread_affinity(void);
