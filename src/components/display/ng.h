@@ -26,6 +26,8 @@
 
 #include <stdint.h>
 
+struct DEVICE;
+
 /* Hardware type. */
 #define TYPE_DAZZLE  1
 #define TYPE_LOGO    2
@@ -46,7 +48,7 @@ int32_t ng_get_reloc(void);
 void ng_set_csr(uint16_t);
 void ng_set_reloc(uint16_t);
 
-int  ng_init(void *, int);
+int  ng_init(struct DEVICE *, int);
 int  ng_cycle(int, int);
 
 int  ng_fetch(uint32_t, uint16_t *);   /* get a display-file word */

@@ -207,7 +207,7 @@ ty340_clear(ty340word flags)
 }
 
 ty340word
-ty340_reset(void *dptr)
+ty340_reset(struct DEVICE *dptr)
 {
     struct type340 *u = UNIT(0);
 #ifndef TY340_NODISPLAY

@@ -2,7 +2,7 @@
  * simh sim_video support for XY display simulator
  * Mark Pizzolato <mark@infocomm.com>
  * January 2016
- * Based on win32.c module by Phil Budne
+ * Originally based on the (since removed) win32.c module by Phil Budne
  */
 
 /*
@@ -48,10 +48,6 @@
 #include "sim_video.h"
 #include "ws.h"
 
-#ifndef PIX_SIZE
-#define PIX_SIZE 1
-#endif
-
 /*
  * light pen location
  * see ws.h for full description
@@ -74,14 +70,10 @@ int ws_lp_y = -1;
 int (*vid_display_kb_event_process)(SIM_KEY_EVENT *kev) = NULL;
 
 static int xpixels, ypixels;
-static int pix_size = PIX_SIZE;
-static uint32_t *colors = NULL;
-static uint32_t ncolors = 0, size_colors = 0;
 static uint32_t *surface = NULL;
-static uint32_t ws_palette[2];                          /* Monochrome palette */
 typedef struct cursor {
-    Uint8 *data;
-    Uint8 *mask;
+    uint8_t *data;
+    uint8_t *mask;
     int width;
     int height;
     int hot_x;
@@ -176,6 +168,7 @@ key_to_ascii (SIM_KEY_EVENT *kev)
     SPCLKEY(SIM_KEY_RIGHT_BRACKET,  ']',  '}')              \
     SPCLKEY(SIM_KEY_SEMICOLON,      ';',  ':')              \
     SPCLKEY(SIM_KEY_SINGLE_QUOTE,   '\'', '"')              \
+    SPCLKEY(SIM_KEY_BACKSLASH,      '\\', '|')              \
     SPCLKEY(SIM_KEY_LEFT_BACKSLASH, '\\', '|')              \
     SPCLKEY(SIM_KEY_COMMA,          ',',  '<')              \
     SPCLKEY(SIM_KEY_PERIOD,         '.',  '>')              \
@@ -207,13 +200,18 @@ key_to_ascii (SIM_KEY_EVENT *kev)
         }
 }
 
-int
-ws_poll(int *valp, int maxus)
+/* Show the cursor; does nothing if it could not be made. */
+static void
+ws_show_cursor(const CURSOR *cursor)
 {
-    /* Generic window-system polling signature.
-       This implementation does not use every parameter. */
-    (void)valp;
+    if (cursor)
+        vid_set_cursor (1, cursor->width, cursor->height, cursor->data, cursor->mask,
+                        cursor->hot_x, cursor->hot_y);
+}
 
+void
+ws_poll(int maxus)
+{
     SIM_MOUSE_EVENT mev;
     SIM_KEY_EVENT kev;
 
@@ -226,16 +224,13 @@ ws_poll(int *valp, int maxus)
         if ((display_lp_sw = mev.b1_state)) {
             ws_lp_x = mev.x_pos;
             ws_lp_y = (ypixels - 1) - mev.y_pos; /* range 0 - (ypixels-1) */
-            /* convert to display coordinates */
-            ws_lp_x /= pix_size;
-            ws_lp_y /= pix_size;
             if (!old_lp_sw && !display_tablet)
-                vid_set_cursor (1, cross_cursor->width, cross_cursor->height, cross_cursor->data, cross_cursor->mask, cross_cursor->hot_x, cross_cursor->hot_y);
+                ws_show_cursor (cross_cursor);
             }
         else {
             ws_lp_x = ws_lp_y = -1;
             if (old_lp_sw && !display_tablet)
-                vid_set_cursor (1, arrow_cursor->width, arrow_cursor->height, arrow_cursor->data, arrow_cursor->mask, arrow_cursor->hot_x, arrow_cursor->hot_y);
+                ws_show_cursor (arrow_cursor);
             }
         vid_set_cursor_position (mev.x_pos, mev.y_pos);
         }
@@ -254,7 +249,6 @@ ws_poll(int *valp, int maxus)
             key_to_ascii (&kev);
             }
         }
-    return 1;
 }
 
 /* XPM */
@@ -315,8 +309,8 @@ static const char *cross[] = {
 static CURSOR *ws_create_cursor(const char *image[])
 {
 int byte, bit, row, col;
-Uint8 *data = NULL;
-Uint8 *mask = NULL;
+uint8_t *data = NULL;
+uint8_t *mask = NULL;
 char black, white, transparent;
 CURSOR *result = NULL;
 int width, height, colors, cpp;
@@ -330,8 +324,8 @@ if ((cpp != 1) || (0 != width%8) || (colors != 3))
 black = image[1][0];
 white = image[2][0];
 transparent = image[3][0];
-data = (Uint8 *)calloc (1, (width / 8) * height);
-mask = (Uint8 *)calloc (1, (width / 8) * height);
+data = (uint8_t *)calloc (1, (width / 8) * height);
+mask = (uint8_t *)calloc (1, (width / 8) * height);
 if (!data || !mask) {
     free (data);
     free (mask);
@@ -388,100 +382,63 @@ free (cursor);
 }
 
 /* called from display layer on first display op */
-int
-ws_init(const char *name, int xp, int yp, int colors, void *dptr)
+bool
+ws_init(const char *name, int xp, int yp, struct DEVICE *dptr)
 {
-    /* Generic window-system initialization signature.
-       This implementation does not use every parameter. */
-    (void)colors;
+    uint32_t black;
+    size_t i, npixels = (size_t)xp * (size_t)yp;
 
-    int i;
-    int ret;
-
-    arrow_cursor = ws_create_cursor (arrow);
-    cross_cursor = ws_create_cursor (cross);
+    surface = (uint32_t *)malloc (npixels * sizeof(*surface));
+    if (!surface)
+        return false;
+    if (vid_open (dptr, name, xp, yp, 0) != SCPE_OK) {
+        free (surface);
+        surface = NULL;
+        return false;
+        }
     xpixels = xp;
     ypixels = yp;
-    surface = (uint32_t *)realloc (surface, xpixels*ypixels*sizeof(*surface));
-    ret = (0 == vid_open ((DEVICE *)dptr, name, xp*pix_size, yp*pix_size, 0));
-    if (ret)
-        vid_set_cursor (1, arrow_cursor->width, arrow_cursor->height, arrow_cursor->data, arrow_cursor->mask, arrow_cursor->hot_x, arrow_cursor->hot_y);
-    ws_palette[0] = vid_map_rgb (0x00, 0x00, 0x00);     /* black */
-    ws_palette[1] = vid_map_rgb (0xFF, 0xFF, 0xFF);     /* white */
-    for (i=0; i<xpixels*ypixels; i++)
-        surface[i] = ws_palette[0];
-    return ret;
+    black = vid_map_rgb (0x00, 0x00, 0x00);
+    for (i = 0; i < npixels; i++)
+        surface[i] = black;
+    arrow_cursor = ws_create_cursor (arrow);
+    cross_cursor = ws_create_cursor (cross);
+    ws_show_cursor (arrow_cursor);
+    return true;
 }
 
 void
 ws_shutdown(void)
 {
-ws_free_cursor(arrow_cursor);
-ws_free_cursor(cross_cursor);
-vid_close();
+    ws_free_cursor (arrow_cursor);
+    ws_free_cursor (cross_cursor);
+    arrow_cursor = cross_cursor = NULL;
+    vid_close ();
+    free (surface);
+    surface = NULL;
+    xpixels = ypixels = 0;
 }
 
-void *
+uint32_t
 ws_color_rgb(int r, int g, int b)
 {
-    uint32_t color, i;
-
-    color = vid_map_rgb ((r >> 8) & 0xFF, (g >> 8) & 0xFF, (b >> 8) & 0xFF);
-    for (i=0; i<ncolors; i++) {
-        if (colors[i] == color)
-            return &colors[i];
-        }
-    if (ncolors == size_colors) {
-        colors = (uint32_t *)realloc (colors, (ncolors + 1000) * sizeof (*colors));
-        size_colors += 1000;
-        if (size_colors == 1000) {
-            colors[0] = ws_palette[0];
-            colors[1] = ws_palette[1];
-            ncolors = 2;
-            }
-        }
-    colors[ncolors] = color;
-    ++ncolors;
-    return (void *)&colors[ncolors-1];
-}
-
-void *
-ws_color_black(void)
-{
-    return (void *)&ws_palette[0];
-}
-
-void *
-ws_color_white(void)
-{
-    return (void *)&ws_palette[1];
+    return vid_map_rgb ((r >> 8) & 0xFF, (g >> 8) & 0xFF, (b >> 8) & 0xFF);
 }
 
 void
-ws_display_point(int x, int y, void *color)
+ws_display_point(int x, int y, uint32_t pixel)
 {
-    uint32_t *brush = (uint32_t *)color;
-
-    if (x > xpixels || y > ypixels)
+    if (x < 0 || x >= xpixels || y < 0 || y >= ypixels)
         return;
 
     y = ypixels - 1 - y;                /* invert y, top left origin */
-
-    if (brush == NULL)
-        brush = (uint32_t *)ws_color_black ();
-    if (pix_size > 1) {
-        int i, j;
-
-        for (i=0; i<pix_size; i++)
-            for (j=0; j<pix_size; j++)
-                surface[(y + i)*xpixels + x + j] = *brush;
-        }
-    else
-        surface[y*xpixels + x] = *brush;
+    surface[(size_t)y * (size_t)xpixels + (size_t)x] = pixel;
 }
 
 void
 ws_sync(void) {
+    if (!surface)                       /* not open (yet) */
+        return;
     vid_draw (0, 0, xpixels, ypixels, surface);
     vid_refresh ();
 }

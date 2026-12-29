@@ -35,6 +35,8 @@
 
 #include "sim_types.h"
 
+struct DEVICE;                  /* the simulated device, for debug output */
+
 /*
  * known display types
  */
@@ -69,12 +71,12 @@ enum display_type {
  * must be called before first call to display_age()
  * (but called implicitly by display_point())
  */
-int display_init(enum display_type, int scale, void *dptr);
+int display_init(enum display_type, int scale, struct DEVICE *dptr);
 
 /*
  * close display
  */
-void display_close(void *dptr);
+void display_close(struct DEVICE *dptr);
 
 /* return size of virtual display */
 int display_xpoints(void);

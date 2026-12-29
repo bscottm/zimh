@@ -47,35 +47,33 @@ enum fake_call_kind {
 typedef struct {
     enum fake_call_kind kind;
     int x, y;
-    const void *color;
+    uint32_t pixel;
     int poll_maxus;
 } fake_call;
 
-/* A color handed out by ws_color_rgb(), remembered so tests can decode. */
+/* A color asked of ws_color_rgb(), remembered so tests can decode the
+   pixel handed back (FAKE_PIXEL plus the color's index here). */
 typedef struct {
     int r, g, b;
 } fake_color;
 
 #define MAX_CALLS 8192
 #define MAX_COLORS 1024
+#define FAKE_PIXEL 0xff000000u
 
 static struct {
     fake_call calls[MAX_CALLS];
     int ncalls;
     fake_color colors[MAX_COLORS];
     int ncolors;
-    bool fail_color_rgb;
     bool fail_init;
     const char *init_name;
-    int init_x, init_y, init_ncolors;
-    void *init_dptr;
+    int init_x, init_y;
+    struct DEVICE *init_dptr;
     unsigned long elapsed_value;
     unsigned long switches1, switches2;
     int set_switches_count;
 } fake;
-
-static fake_color fake_black;
-static fake_color fake_white;
 
 int ws_lp_x = -1;
 int ws_lp_y = -1;
@@ -90,13 +88,12 @@ static fake_call *record_call(enum fake_call_kind kind)
     return call;
 }
 
-int ws_init(const char *name, int xp, int yp, int ncolors, void *dptr)
+bool ws_init(const char *name, int xp, int yp, struct DEVICE *dptr)
 {
     record_call(CALL_INIT);
     fake.init_name = name;
     fake.init_x = xp;
     fake.init_y = yp;
-    fake.init_ncolors = ncolors;
     fake.init_dptr = dptr;
     return !fake.fail_init;
 }
@@ -106,34 +103,30 @@ void ws_shutdown(void)
     record_call(CALL_SHUTDOWN);
 }
 
-void *ws_color_rgb(int r, int g, int b)
+uint32_t ws_color_rgb(int r, int g, int b)
 {
-    if (fake.fail_color_rgb)
-        return NULL;
     assert_true(fake.ncolors < MAX_COLORS);
-    fake_color *color = &fake.colors[fake.ncolors++];
+    fake_color *color = &fake.colors[fake.ncolors];
     color->r = r;
     color->g = g;
     color->b = b;
-    return color;
+    return FAKE_PIXEL | (uint32_t)fake.ncolors++;
 }
 
-void *ws_color_black(void)
+/* Decode a pixel handed out by ws_color_rgb(). */
+static const fake_color *rgb_of(uint32_t pixel)
 {
-    return &fake_black;
+    assert_int_equal(pixel & ~0xffffffu, FAKE_PIXEL);
+    assert_true((int)(pixel & 0xffffffu) < fake.ncolors);
+    return &fake.colors[pixel & 0xffffffu];
 }
 
-void *ws_color_white(void)
-{
-    return &fake_white;
-}
-
-void ws_display_point(int x, int y, void *color)
+void ws_display_point(int x, int y, uint32_t pixel)
 {
     fake_call *call = record_call(CALL_POINT);
     call->x = x;
     call->y = y;
-    call->color = color;
+    call->pixel = pixel;
 }
 
 void ws_sync(void)
@@ -141,11 +134,9 @@ void ws_sync(void)
     record_call(CALL_SYNC);
 }
 
-int ws_poll(int *valp, int maxus)
+void ws_poll(int maxus)
 {
-    (void)valp;
     record_call(CALL_POLL)->poll_maxus = maxus;
-    return 0;
 }
 
 void ws_beep(void)
@@ -214,8 +205,15 @@ static const fake_call *only_point(void)
 
 /* --- Fixtures --------------------------------------------------------- */
 
+/* The display library only passes device pointers through and never
+   sees inside one, so this test can complete the type its own way. */
+struct DEVICE {
+    int unused;
+};
+
 /* VR17: one P29 phosphor, half-life 25000 us, 1024x1024 points. */
-static int test_device;
+static struct DEVICE test_device;
+static struct DEVICE other_device;
 
 /* Microseconds per decay step for the VR17: refresh_interval DELAY_UNITs. */
 #define VR17_STEP_US (25 * DELAY_UNIT)
@@ -237,7 +235,7 @@ static int setup_vr17(void **state)
 }
 
 /* Age until every point is dark so queue state is clean, then close. */
-static void drain_and_close(void *dptr)
+static void drain_and_close(struct DEVICE *dptr)
 {
     /* Long enough for the VR20's 100-unit steps as well as the VR17's. */
     for (int i = 0; i < 8 * NTTL && !display_is_blank(); i++)
@@ -265,7 +263,6 @@ static void test_init_reports_geometry_to_backend(void **state)
     assert_string_equal(fake.init_name, "VR17");
     assert_int_equal(fake.init_x, 1024);
     assert_int_equal(fake.init_y, 1024);
-    assert_int_equal(fake.init_ncolors, 1);
     assert_ptr_equal(fake.init_dptr, &test_device);
     assert_int_equal(display_xpoints(), 1024);
     assert_int_equal(display_ypoints(), 1024);
@@ -289,12 +286,15 @@ static void test_init_builds_color_table_for_every_age_and_level(void **state)
 {
     (void)state;
 
-    /* TTL 1..NTTL-1 for each of the 8 levels; TTL index 0 stays NULL. */
-    assert_int_equal(fake.ncolors, (NTTL - 1) * NLEVELS);
+    /* One black for TTL 0 (point off), then TTL 1..NTTL-1 for each of the
+       8 levels. */
+    assert_int_equal(fake.ncolors, 1 + (NTTL - 1) * NLEVELS);
+    const fake_color *black = rgb_of(colors[0][0][0]);
+    assert_int_equal(black->r + black->g + black->b, 0);
     for (int level = 0; level < NLEVELS; level++) {
-        assert_null(colors[0][level][0]);
+        assert_int_equal(colors[0][level][0], colors[0][0][0]);
         for (int ttl = 1; ttl < NTTL; ttl++)
-            assert_non_null(colors[0][level][ttl]);
+            assert_int_not_equal(colors[0][level][ttl], colors[0][0][0]);
     }
 }
 
@@ -302,9 +302,9 @@ static void test_color_table_dims_with_age_and_level(void **state)
 {
     (void)state;
 
-    const fake_color *newest_bright = colors[0][MAXLEVEL][NTTL - 1];
-    const fake_color *older_bright = colors[0][MAXLEVEL][NTTL - 2];
-    const fake_color *newest_dim = colors[0][0][NTTL - 1];
+    const fake_color *newest_bright = rgb_of(colors[0][MAXLEVEL][NTTL - 1]);
+    const fake_color *older_bright = rgb_of(colors[0][MAXLEVEL][NTTL - 2]);
+    const fake_color *newest_dim = rgb_of(colors[0][0][NTTL - 1]);
 
     /* P29 is green-dominant: {0.026, 1.0, 0.00121}. */
     assert_true(newest_bright->g > newest_bright->r);
@@ -335,33 +335,12 @@ static void test_two_color_display_builds_second_table(void **state)
     reset_fake();
     assert_int_equal(display_init(DIS_VR20, RES_FULL, &test_device), 1);
 
-    assert_int_equal(fake.init_ncolors, 2);
-    assert_int_equal(fake.ncolors, 2 * (NTTL - 1) * NLEVELS);
-    const fake_color *red = colors[1][MAXLEVEL][NTTL - 1];
+    assert_int_equal(fake.ncolors, 2 * (1 + (NTTL - 1) * NLEVELS));
+    const fake_color *red = rgb_of(colors[1][MAXLEVEL][NTTL - 1]);
     assert_true(red->r > red->g);
     /* VR20 takes the longer half-life of its two colors (red, 100000 us). */
     assert_int_equal(refresh_rate, 40);
     assert_int_equal(refresh_interval, 100);
-}
-
-static void test_color_allocation_failure_falls_back(void **state)
-{
-    (void)state;
-
-    drain_and_close(&test_device);
-    reset_fake();
-    fake.fail_color_rgb = true;
-    assert_int_equal(display_init(DIS_VR17, RES_FULL, &test_device), 1);
-
-    /* Newest age: white at full intensity, next level up below that. */
-    for (int level = 0; level < NLEVELS; level++)
-        assert_ptr_equal(colors[0][level][NTTL - 1], &fake_white);
-    /* Older ages: previous age if light-ish, else black. */
-    for (int ttl = 1; ttl < NTTL - 1; ttl++)
-        for (int level = 0; level < NLEVELS; level++) {
-            const void *c = colors[0][level][ttl];
-            assert_true(c == &fake_white || c == &fake_black);
-        }
 }
 
 /* --- Plotting and decay ------------------------------------------------ */
@@ -376,7 +355,7 @@ static void test_point_draws_newest_color_and_lights_display(void **state)
     const fake_call *call = only_point();
     assert_int_equal(call->x, 10);
     assert_int_equal(call->y, 20);
-    assert_ptr_equal(call->color, colors[0][5][NTTL - 1]);
+    assert_int_equal(call->pixel, colors[0][5][NTTL - 1]);
     assert_false(display_is_blank());
 }
 
@@ -399,10 +378,9 @@ static void test_point_decays_one_step_per_refresh_interval(void **state)
         const fake_call *call = only_point();
         assert_int_equal(call->x, 3);
         assert_int_equal(call->y, 4);
-        assert_ptr_equal(call->color, colors[0][MAXLEVEL][ttl]);
+        assert_int_equal(call->pixel, colors[0][MAXLEVEL][ttl]);
     }
-    /* The last step drew TTL 0 (a NULL color, which the backend paints
-       black) and unlinked the point. */
+    /* The last step drew TTL 0 (black) and unlinked the point. */
     assert_true(display_is_blank());
     clear_calls();
     assert_int_equal(display_age(VR17_STEP_US, 0), 0);
@@ -421,7 +399,7 @@ static void test_age_below_one_delay_unit_accumulates(void **state)
     assert_int_equal(display_age(DELAY_UNIT - 4 * (DELAY_UNIT / 4 - 1), 0), 0);
     /* 1 unit consumed; 24 more units complete the first step. */
     assert_int_equal(display_age(24 * DELAY_UNIT, 0), 1);
-    assert_ptr_equal(only_point()->color, colors[0][3][NTTL - 1]);
+    assert_int_equal(only_point()->pixel, colors[0][3][NTTL - 1]);
 }
 
 static void test_points_expire_in_plot_order(void **state)
@@ -453,7 +431,7 @@ static void test_one_age_call_can_expire_several_steps(void **state)
     /* Three steps' worth of time in one call ages the point three times. */
     display_age(3 * VR17_STEP_US, 0);
     assert_int_equal(count_calls(CALL_POINT), 3);
-    assert_ptr_equal(fake.calls[fake.ncalls - 1].color, colors[0][6][NTTL - 3]);
+    assert_int_equal(fake.calls[fake.ncalls - 1].pixel, colors[0][6][NTTL - 3]);
 }
 
 static void test_replot_restarts_decay_from_newest_age(void **state)
@@ -468,7 +446,7 @@ static void test_replot_restarts_decay_from_newest_age(void **state)
 
     clear_calls();
     display_point(50, 60, 4, 0);
-    assert_ptr_equal(only_point()->color, colors[0][4][NTTL - 1]);
+    assert_int_equal(only_point()->pixel, colors[0][4][NTTL - 1]);
     assert_int_equal(P(50, 60)->ttl, MAXTTL);
     assert_int_equal(P(50, 60)->level, 4);
 
@@ -477,7 +455,7 @@ static void test_replot_restarts_decay_from_newest_age(void **state)
     display_age(VR17_STEP_US - DELAY_UNIT, 0);
     assert_int_equal(count_calls(CALL_POINT), 0);
     display_age(DELAY_UNIT, 0);
-    assert_ptr_equal(only_point()->color, colors[0][4][NTTL - 1]);
+    assert_int_equal(only_point()->pixel, colors[0][4][NTTL - 1]);
 }
 
 static void test_replot_of_queue_head_keeps_followers_on_time(void **state)
@@ -514,7 +492,7 @@ static void test_recent_replot_alternates_brightness(void **state)
         clear_calls();
         display_point(9, 9, 3, 0);
         drawn[i] = P(9, 9)->level;
-        assert_ptr_equal(only_point()->color, colors[0][drawn[i]][NTTL - 1]);
+        assert_int_equal(only_point()->pixel, colors[0][drawn[i]][NTTL - 1]);
     }
     assert_int_equal(drawn[0], 3);
     assert_int_equal(drawn[1], 4);
@@ -539,7 +517,7 @@ static void test_dim_replot_overwrites_bright_point(void **state)
     display_point(9, 9, MAXLEVEL, 0);
     clear_calls();
     display_point(9, 9, 0, 0);
-    assert_ptr_equal(only_point()->color, colors[0][0][NTTL - 1]);
+    assert_int_equal(only_point()->pixel, colors[0][0][NTTL - 1]);
 }
 
 static void test_points_off_screen_are_ignored(void **state)
@@ -596,11 +574,11 @@ static void test_second_color_uses_second_table(void **state)
 
     clear_calls();
     display_point(5, 5, 2, 1);
-    assert_ptr_equal(only_point()->color, colors[1][2][NTTL - 1]);
+    assert_int_equal(only_point()->pixel, colors[1][2][NTTL - 1]);
     clear_calls();
     display_age(2 * 100 * DELAY_UNIT, 0);
     assert_int_equal(count_calls(CALL_POINT), 2);
-    assert_ptr_equal(fake.calls[fake.ncalls - 1].color, colors[1][2][NTTL - 2]);
+    assert_int_equal(fake.calls[fake.ncalls - 1].pixel, colors[1][2][NTTL - 2]);
 }
 
 static void test_close_with_lit_points_then_reinit_keeps_timing(void **state)
@@ -754,7 +732,7 @@ static void test_repaint_redraws_lit_points_in_raster_order(void **state)
     assert_int_equal(fake.ncalls, 4);
     assert_int_equal(fake.calls[0].x, 9);
     assert_int_equal(fake.calls[0].y, 0);
-    assert_ptr_equal(fake.calls[0].color, colors[0][3][NTTL - 2]);
+    assert_int_equal(fake.calls[0].pixel, colors[0][3][NTTL - 2]);
     assert_int_equal(fake.calls[1].x, 1);
     assert_int_equal(fake.calls[1].y, 2);
     assert_int_equal(fake.calls[2].x, 5);
@@ -799,9 +777,8 @@ static void test_close_ignores_other_device(void **state)
 {
     (void)state;
 
-    int other;
     clear_calls();
-    display_close(&other);
+    display_close(&other_device);
     assert_int_equal(count_calls(CALL_SHUTDOWN), 0);
     assert_true(initialized);
 
@@ -938,7 +915,6 @@ int main(void)
         DISPLAY_TEST(test_color_table_dims_with_age_and_level),
         DISPLAY_TEST(test_reinit_same_type_succeeds_other_type_fails),
         DISPLAY_TEST(test_two_color_display_builds_second_table),
-        DISPLAY_TEST(test_color_allocation_failure_falls_back),
         DISPLAY_TEST(test_point_draws_newest_color_and_lights_display),
         DISPLAY_TEST(test_point_decays_one_step_per_refresh_interval),
         DISPLAY_TEST(test_age_below_one_delay_unit_accumulates),

@@ -28,7 +28,7 @@
 #include "display.h"
 #include "iii.h"
 
-int iii_init(void *dev, int debug)
+int iii_init(struct DEVICE *dev, int debug)
 {
   /* Generic display initialization signature.
      This implementation does not use every parameter. */

@@ -400,7 +400,7 @@ static long queue_interval;
 #define Y(P) (((P) - points) / xpixels)
 
 static int initialized = 0;
-static void *device = NULL;  /* Current display device. */
+static struct DEVICE *device = NULL;  /* Current display device. */
 
 /*
  * global set by O/S display level to indicate "light pen tip switch activated"
@@ -425,7 +425,6 @@ static int xpoints, ypoints;
 static int xpixels, ypixels;
 static int refresh_rate;
 static int refresh_interval;
-static int ncolors;
 static enum display_type display_type;
 static int scale;
 
@@ -436,10 +435,10 @@ static int scale;
 static float level_scale[NLEVELS];
 
 /*
- * table of pointer to window system "colors"
- * for painting each age level, intensity level and beam color
+ * table of window system pixels for painting each age level,
+ * intensity level and beam color; age 0 is black (point turned off)
  */
-void *colors[2][NLEVELS][NTTL];
+static uint32_t colors[2][NLEVELS][NTTL];
 
 void
 display_lp_radius(int r)
@@ -631,9 +630,9 @@ display_delay(int t, int slowdown)
     /* else if delay < MINDELAY, clamp at MINDELAY??? */
 
     /* poll for window system events and/or delay */
-    ws_poll(NULL, delay);
+    ws_poll(delay);
 
-    sim_time = 0;                   /* reset simulated time clock */
+    sim_time = 0;                  /* reset simulated time clock */
 
     /*
      * delay (poll/sleep) time included in next "elapsed" period
@@ -898,6 +897,11 @@ static void
 phosphor_init(struct phosphor *phosphors, int nphosphors, int color)
 {
     int ttl;
+    int level;
+    uint32_t black = ws_color_rgb(0, 0, 0);
+
+    for (level = 0; level < NLEVELS; level++)
+        colors[color][level][0] = black;
 
     /* for each display ttl level; newest to oldest */
     for (ttl = NTTL-1; ttl > 0; ttl--) {
@@ -923,7 +927,6 @@ phosphor_init(struct phosphor *phosphors, int nphosphors, int color)
         /* scale for brightness for each intensity level */
         for (ilevel = MAXLEVEL; ilevel >= 0; ilevel--) {
              int r, g, b;
-             void *cp;
 
              /*
               * convert to 16-bit integer; clamp at 16 bits.
@@ -940,20 +943,7 @@ phosphor_init(struct phosphor *phosphors, int nphosphors, int color)
              b = (int)(rb * level_scale[ilevel] * 0xffff);
              if (b > 0xffff) b = 0xffff;
 
-             cp = ws_color_rgb(r, g, b);
-             if (!cp) {                     /* allocation failed? */
-             if (ttl == MAXTTL-1) {         /* brand new */
-                 if (ilevel == MAXLEVEL)    /* highest intensity? */
-                     cp = ws_color_white(); /* use white */
-                 else
-                     cp = colors[color][ilevel+1][ttl]; /* use next lvl */
-             } /* brand new */
-             else if (r + g + b >= 0xffff*3/3) /* light-ish? */
-                 cp = colors[color][ilevel][ttl+1]; /* use previous TTL */
-                 else
-                     cp = ws_color_black();
-             }
-             colors[color][ilevel][ttl] = cp;
+             colors[color][ilevel][ttl] = ws_color_rgb(r, g, b);
         } /* for each intensity level */
     } /* for each TTL */
 } /* phosphor_init */
@@ -971,7 +961,7 @@ find_type(enum display_type type)
 }
 
 int
-display_init(enum display_type type, int sf, void *dptr)
+display_init(enum display_type type, int sf, struct DEVICE *dptr)
 {
     static int init_failed = 0;
     struct display *dp;
@@ -1012,7 +1002,6 @@ display_init(enum display_type type, int sf, void *dptr)
     /* set default pen radius now that scale is set */
     display_lp_radius(PEN_RADIUS);
 
-    ncolors = 1;
     /*
      * use function to calculate from looking at avg (max?)
      * of phosphor half lives???
@@ -1023,7 +1012,6 @@ display_init(enum display_type type, int sf, void *dptr)
     if (dp->color1) {
         if (dp->color1->half_life > half_life)
             half_life = COLOR_HALF_LIFE(dp->color1);
-        ncolors++;
         }
 
     /* before phosphor_init; */
@@ -1069,7 +1057,7 @@ display_init(enum display_type type, int sf, void *dptr)
     if (!points)
         goto failed;
 
-    if (!ws_init(dp->name, xpixels, ypixels, ncolors, dptr))
+    if (!ws_init(dp->name, xpixels, ypixels, dptr))
         goto failed;
 
     phosphor_init(dp->color0->phosphors, dp->color0->nphosphors, 0);
@@ -1088,7 +1076,7 @@ display_init(enum display_type type, int sf, void *dptr)
 }
 
 void
-display_close(void *dptr)
+display_close(struct DEVICE *dptr)
 {
     if (!initialized)
         return;
@@ -1112,7 +1100,7 @@ display_reset(void)
 void
 display_sync(void)
 {
-    ws_poll (NULL, 0);
+    ws_poll (0);
     ws_sync ();
 }
 

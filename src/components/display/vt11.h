@@ -38,6 +38,8 @@
 
 #include "sim_types.h"
 
+struct DEVICE;
+
 /*
  * VT11 jumpers control character spacing; VS60 always uses VT11 normal.
  * The VT11_CSP_{W,H} #defines establish the initial default character
@@ -122,7 +124,7 @@ void vt11_set_sar(uint16_t);     /* write stack address/maint register */
 void vt11_set_zpr(uint16_t);     /* write Z position register */
 void vt11_set_zor(uint16_t);     /* write Z offset register */
 
-void vt11_reset(void *, int);    /* reset the display processor */
+void vt11_reset(struct DEVICE *, int); /* reset the display processor */
 int  vt11_cycle(int, int);       /* perform a display processor cycle */
 
 /*

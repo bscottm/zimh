@@ -1,6 +1,5 @@
 /*
- * $Id: ws.h,v 1.17 2004/02/03 21:23:51 phil Exp $
- * Interfaces to window-system specific code for XY display simulation
+ * Interface between display.c and its window-system backend
  */
 
 /*
@@ -29,16 +28,41 @@
  * from the authors.
  */
 
-/* unless you're writing a new driver, you shouldn't be looking here! */
+/*
+ * display.c draws through these calls and nothing else, so its unit
+ * tests replace them with a recording fake. The one real backend is
+ * sim_ws.c, on top of sim_video. Unless you are writing a backend or a
+ * fake, you should not be looking here!
+ */
 
-int ws_init(const char *, int, int, int, void *);
+#ifndef WS_H
+#define WS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct DEVICE;
+
+/* Open an xp by yp pixel window titled name; true on success. */
+bool ws_init(const char *name, int xp, int yp, struct DEVICE *dptr);
 void ws_shutdown(void);
-void *ws_color_rgb(int, int, int);
-void *ws_color_black(void);
-void *ws_color_white(void);
-void ws_display_point(int, int, void *);
+
+/*
+ * Map a color with 16-bit components to the backend's pixel value.
+ * display.c stores the pixel and hands it back to ws_display_point().
+ */
+uint32_t ws_color_rgb(int r, int g, int b);
+
+/* Paint one pixel; (0,0) is the lower left corner. */
+void ws_display_point(int x, int y, uint32_t pixel);
+
+/* Show everything painted so far. */
 void ws_sync(void);
-int ws_poll(int *, int);
+
+/* Collect mouse and keyboard input, first sleeping maxus microseconds
+   if that is a millisecond or more. */
+void ws_poll(int maxus);
+
 void ws_beep(void);
 
 /* entries into display.c from below: */
@@ -58,8 +82,7 @@ void display_repaint(void);
 
 extern int ws_lp_x, ws_lp_y;
 
-/*
- * O/S services in theory independent of window system,
- * but in (current) practice not!
- */
+/* Microseconds since the previous call; ~0 on the first call. */
 unsigned long os_elapsed(void);
+
+#endif /* WS_H */

@@ -30,6 +30,8 @@
 
 #include "display.h"                    /* XY plot interface */
 #include "ng.h"
+#include "scp.h"                        /* sim_debug */
+#include "sim_defs.h"
 #include "sim_types.h"
 
 
@@ -41,13 +43,10 @@
 /* Number of displays. */
 #define DISPLAYS  8
 
-static void *ng_dptr;
+static DEVICE *ng_dptr;                 /* for debug output */
 static int ng_dbit;
 
-#define DEVICE void
-extern void _sim_debug_device (uint_t dbits, DEVICE* dptr, const char* fmt, ...);
-
-#define DEBUGF(...) _sim_debug_device (ng_dbit, ng_dptr, ##  __VA_ARGS__)
+#define DEBUGF(...) sim_debug (ng_dbit, ng_dptr, __VA_ARGS__)
 
 int ng_type = 0;
 int ng_scale = PIX_SCALE;
@@ -117,7 +116,7 @@ ng_set_reloc(uint16_t d)
 }
 
 int
-ng_init(void *dev, int debug)
+ng_init(DEVICE *dev, int debug)
 {
   /* Don't change this number. */
   assert (DISPLAYS == 8);

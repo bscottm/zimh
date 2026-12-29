@@ -106,9 +106,6 @@
  *      (XXX  Need to obtain source listing to check this.)
  */
 
-#ifdef DEBUG_VT11
-#include <stdio.h>
-#endif
 #include <stdint.h>
 #include <string.h>                     /* memset */
 #ifndef NO_CONIC_OPT
@@ -116,6 +113,8 @@
 #endif
 
 #include "display.h"                    /* XY plot interface */
+#include "scp.h"                        /* sim_debug */
+#include "sim_defs.h"
 #include "sim_types.h"
 #include "vt11.h"
 
@@ -154,30 +153,10 @@
 /* extract a 1-bit field */
 #define TESTBIT(W,B) (((W) & BITMASK(B)) != 0)
 
-static void *vt11_dptr;
+static DEVICE *vt11_dptr;                /* for debug output */
 static int vt11_dbit;
 
-#if defined(DEBUG_VT11) || defined(VM_PDP11)
-
-#include <stdio.h>
-
-#define DEVICE void
-
-#define DBG_CALL 1
-int vt11_debug;
-
-#if defined(VM_PDP11)
-extern void _sim_debug_device (uint_t dbits, DEVICE* dptr, const char* fmt, ...);
-
-#define DEBUGF(...) _sim_debug_device (vt11_dbit, vt11_dptr, ##  __VA_ARGS__)
-#else /* DEBUG_VT11 */
-#define DEBUGF(...) do {if (vt11_debug & DBG_CALL) { printf(__VA_ARGS__); fflush(stdout); };} while (0)
-#endif /* defined(DEBUG_VT11) || defined(VM_PDP11) */
-#else
-
-#define DEBUGF(...)
-
-#endif
+#define DEBUGF(...) sim_debug (vt11_dbit, vt11_dptr, __VA_ARGS__)
 
 /*
  * Note about coordinate signedness and wrapping:
@@ -275,7 +254,7 @@ static uint16_t bdb = 0;                /* Buffered Data Bits register;
 static uchar_t internal_stop = 0;       /* 1 bit: stop display */
 static uchar_t mode_field = 0;          /* copy of control instr. bits 14-11 */
 #define graphic_mode stack[8]._mode     /* 4 bits: sets type for graphic data */
-enum gmode { CHAR=0, SVECTOR, LVECTOR, POINT, GRAPHX, GRAPHY, RELPOINT, /* all */
+enum gmode { VT11CHAR=0, SVECTOR, LVECTOR, ABSPOINT, GRAPHX, GRAPHY, RELPOINT, /* all */
             BSVECT, CIRCLE, ABSVECTOR   /* VS60 only */
 };
 
@@ -474,23 +453,23 @@ static struct frame
         enum scolor   _color;           /* scope display color (option) */
         uchar_t _zdata;                 /* flag: display file has Z coords */
         uchar_t _depth;                 /* flag: display Z using depth cue */
-        } stack[9] = { { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+        } stack[9] = { { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 0, 0, 0, 0, 0, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, GREEN, 0, 0 },
-                       { 0, 0, CHAR, 4, 1, 4, 0, 4, SOLID, 0, 0, 0, 0,
+                       { 0, 0, VT11CHAR, 4, 1, 4, 0, 4, SOLID, 0, 0, 0, 0,
                          0, 0, 0, 0, 0, 0, 0, 0, 1, 0, GREEN, 0, 0 },
                      };
 
@@ -1108,7 +1087,7 @@ vt11_set_zor(uint16_t d)
 }
 
 void
-vt11_reset(void *dev, int debug)
+vt11_reset(DEVICE *dev, int debug)
 {
     if (dev) {
         vt11_dptr = dev;
@@ -1149,7 +1128,7 @@ vt11_reset(void *dev, int debug)
     s_xoff = s_yoff = s_zoff = 0;
     graphplot_step = 0;
     mode_field = 0;
-    graphic_mode = CHAR;
+    graphic_mode = VT11CHAR;
     line_type = SOLID;
     color = GREEN;
     lp_intensify = 1;
@@ -1250,7 +1229,7 @@ illum3(int32_t x, int32_t y, int32_t z)
         /* I seem to recall that both thresholds were 4 for the VS60 (VR48). */
 #if 0
         && (i >= (DISPLAY_INT_MAX-1)    /* (using i applies depth cueing) */
-            || (graphic_mode != CHAR && i >= (DISPLAY_INT_MAX-3)))
+            || (graphic_mode != VT11CHAR && i >= (DISPLAY_INT_MAX-3)))
 #else
         /* The following imposes thresholds of 3 for all graphic objects. */
         && (i >= (DISPLAY_INT_MAX-4))   /* (using i applies depth cueing) */
@@ -2313,11 +2292,6 @@ conic3(int i, int32_t dcx, int32_t dcy, int32_t dcz, int32_t dex, int32_t dey, i
     /* just draw vector to endpoint (like real VS60 with option missing) */
     vector3(i, dex, dey, dez);
 #else
-#if !defined(DEBUG_VT11) && !defined(VM_PDP11)
-    /* i is otherwise only used by DEBUGF. */
-    (void)i;
-#endif
-
     int32_t xs, ys, zs, xc, yc, xe, ye, ze, x, y, z, nseg, seg;
     double rs, re, dr, as, da, zo, dz;
     int ons, one;                       /* ONSCREEN(xs,ys), ONSCREEN(xe,ye) */
@@ -2340,9 +2314,7 @@ conic3(int i, int32_t dcx, int32_t dcy, int32_t dcz, int32_t dex, int32_t dey, i
     zs = PNORM(zpos);
     xc = PNORM(xpos + dcx);             /* center pos. (includes offset) */
     yc = PNORM(ypos + dcy);
-#if defined(DEBUG_VT11) || defined(VM_PDP11)
     int32_t zc = PNORM(zpos + dcz);
-#endif
     xe = PNORM(xpos + dex);             /* ending pos. (includes offset) */
     ye = PNORM(ypos + dey);
     ze = PNORM(zpos + dez);
@@ -3197,7 +3169,7 @@ vt11_cycle(int us, int slowdown)
 
     /* fetch next word from display file (if needed) and process it */
 
-    if (word_number != 1 || (graphic_mode != CHAR && graphic_mode != BSVECT)) {
+    if (word_number != 1 || (graphic_mode != VT11CHAR && graphic_mode != BSVECT)) {
         time_out = vt_fetch((uint32_t)((DPC+reloc)&0777777), &inst);
         DPC += 2;
         if (time_out)
@@ -3527,7 +3499,7 @@ vt11_cycle(int us, int slowdown)
 
         switch (mode_field = graphic_mode) {    /* save for MPR read */
 
-        case CHAR:
+        case VT11CHAR:
             if (word_number > 1)
                 word_number = 0;
             if (word_number == 0) {
@@ -3611,7 +3583,7 @@ vt11_cycle(int us, int slowdown)
             }
             break;
 
-        case POINT:                     /* (or OFFSET, if VS60) */
+        case ABSPOINT:                  /* (or OFFSET, if VS60) */
             /* [VT48 manual incorrectly says point data doesn't use sign bit] */
             if (word_number > 2 || (!file_z_data && word_number > 1))
                 word_number = 0;
@@ -3887,7 +3859,7 @@ vt11_cycle(int us, int slowdown)
         vt_name_intr();                 /* post name-match interrupt to host */
 #if 1                                   /* risky? */
     else                                /* handle any pending 2nd CHAR/BSVECT */
-        if (word_number == 1 && (graphic_mode==CHAR || graphic_mode==BSVECT))
+        if (word_number == 1 && (graphic_mode==VT11CHAR || graphic_mode==BSVECT))
             goto fetched;
 #endif
 

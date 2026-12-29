@@ -25,7 +25,9 @@
 
 */
 
-int iii_init(void *, int);
+struct DEVICE;
+
+int iii_init(struct DEVICE *, int);
 int iii_cycle(int, int);
 void iii_point(int, int, int);
 void iii_draw_line(int x1, int y1, int x2, int y2, int l);

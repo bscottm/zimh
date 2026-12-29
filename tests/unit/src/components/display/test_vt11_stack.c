@@ -24,7 +24,7 @@ uchar_t display_tablet = 0;
 uchar_t display_last_char = 0;
 unsigned long spacewar_switches = 0;
 
-int display_init(enum display_type type, int scale, void *dptr)
+int display_init(enum display_type type, int scale, struct DEVICE *dptr)
 {
     (void)type;
     (void)scale;
@@ -33,7 +33,7 @@ int display_init(enum display_type type, int scale, void *dptr)
     return 1;
 }
 
-void display_close(void *dptr)
+void display_close(struct DEVICE *dptr)
 {
     (void)dptr;
 }

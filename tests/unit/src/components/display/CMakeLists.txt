@@ -16,3 +16,14 @@ add_unit_test(unit-vt11-stack
         ${PROJECT_SOURCE_DIR}/src/components/display
         ${PROJECT_SOURCE_DIR}/tests/unit/support
 )
+
+if (WITH_VIDEO)
+    add_unit_test(unit-sim-ws
+        LABEL unit
+        SOURCES
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_ws.c
+        INCLUDES
+            ${PROJECT_SOURCE_DIR}/src/components/display
+            ${PROJECT_SOURCE_DIR}/tests/unit/support
+    )
+endif ()

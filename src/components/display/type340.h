@@ -31,6 +31,8 @@
 
 #include "sim_types.h"
 
+struct DEVICE;
+
 typedef uint_t ty340word;
 
 /*
@@ -48,7 +50,7 @@ typedef uint_t ty340word;
 /*
  * calls from host into type340.c
  */
-ty340word ty340_reset(void *);
+ty340word ty340_reset(struct DEVICE *);
 ty340word ty340_status(void);
 ty340word ty340_instruction(ty340word inst);
 ty340word ty340_get_dac(void);
