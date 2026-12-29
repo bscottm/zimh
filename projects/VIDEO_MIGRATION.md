@@ -52,7 +52,7 @@ porting so each piece can be tested on its own:
 |                    | handlers                                       |
 | `video_window.c`   | window open/close handshake, rescale,          |
 |                    | fullscreen, cursor                             |
-| `video_fit.c`      | pure fit-to-screen arithmetic (no SDL)         |
+| `video_geometry.c` | pure fit, letterbox, mouse mapping (no SDL)    |
 | `video_beep.c`     | pure beep state machine + thin audio adapter   |
 | `video_sdl.c`      | SDL seam, grown from `sim_video_sdl_hooks`     |
 | `video_internal.h` | internal declarations for these files + tests  |
@@ -252,15 +252,55 @@ it is testable without a window or audio device.
 
 ### Stage 1: Rescaling
 
-- [ ] `src/simvideo/video_fit.c`: native size + window border sizes +
-      usable display bounds -> window size and scale. Tests: aspect
-      ratio, 1152x1024 VR48, odd laptop sizes, multiple displays,
-      windows that already fit.
-- [ ] Wire into the current `src/runtime/sim_video.c` window creation,
-      including aspect preservation on `SDL_WINDOWEVENT_RESIZED`, and
-      filtered scaling (`ScaleModeBest`, SDL >= 2.0.12).
-- [ ] GPU renderer default (drop the `"software"` render-driver hint).
-- [ ] Mouse and light-pen mapping test at a non-1:1 scale.
+- [x] `src/simvideo/video_geometry.c` (the first `simvideo` library
+      source, no SDL): `vid_fit_window()` (native size + decorations +
+      usable display bounds -> client rect), `vid_letterbox()` (now
+      behind `vid_stretch()`), and `vid_window_to_native()` /
+      `vid_native_to_window()` for mouse positions and warps (HiDPI,
+      letterbox bars, stretch). Tests in
+      `tests/unit/src/simvideo/test_video_geometry.c`, including the
+      IMLAC-on-a-laptop case, VR48, multiple displays and a round-trip
+      property.
+- [x] Window creation and `vid_set_window_size()` (both the
+      `EVENT_SIZE` and direct paths) fit the window to its display and
+      report the scale when shrunk. User resizes need no snapping:
+      `vid_stretch()` letterboxes every frame.
+- [x] Filtering: linear when the frame is drawn below native size,
+      nearest otherwise (SDL >= 2.0.12).
+- [x] GPU renderer default (the `"software"` render-driver hint is
+      gone). That needed two fixes for state the software renderer
+      happened to preserve:
+      - Blending windows (`vid_set_alpha_mode()`, the PDP-10 color
+        scope) accumulated on the backbuffer, which GPU renderers
+        discard on present. They now blend into a frame-sized render
+        target (`vid_canvas`), which also lets them scale.
+      - Screenshots read the backbuffer after present, and read the
+        wrong region whenever the window was scaled. `vid_read_frame()`
+        reads the native frame through a render target.
+- [x] Mouse mapping: positions (and uncaptured motion) are in frame
+      pixels at any scale; captured relative motion stays raw. Skipped
+      when a logical size is set (Dazzler), where SDL maps itself.
+- [x] Integration tests (`unit-sim-video-sdl`, dummy driver, 1024x768
+      display) through `sim_video_test_probe_window()`: fit, mapping at
+      the window center, blended drawing and native readback. A
+      mutation back to backbuffer readback fails three of them.
+- [x] `#ifdef SDL_WINDOW_RESIZABLE` tested an enum constant, so it was
+      always false: `SIM_VID_RESIZABLE` (Dazzler, VDM-1) never made a
+      window resizable. The guard is gone; integer scaling is skipped
+      when the window had to shrink (it cannot go below 1:1).
+
+Known limits, for later stages:
+
+- Decoration sizes come from `SDL_GetWindowBordersSize()`. X11 window
+  managers may report them only after the window is mapped; until
+  then they count as 0 and the title bar can still land off-screen.
+  Stage 2's window code can refit on the first `SDL_WINDOWEVENT_SHOWN`.
+- Warps go to the window with mouse focus (`SDL_WarpMouseInWindow(NULL,
+  ...)`) but map through the calling window's geometry; correct for one
+  window, as before.
+- Render targets are lost on a Direct3D device reset
+  (`SDL_RENDER_TARGETS_RESET`); a blended frame then restarts black.
+- `vid_format` (`SDL_AllocFormat`) is never freed in `vid_destroy()`.
 
 ### Stage 2: SDL Event Loop on the Main Thread
 
