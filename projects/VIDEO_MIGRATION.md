@@ -304,21 +304,60 @@ Known limits, for later stages:
 
 ### Stage 2: SDL Event Loop on the Main Thread
 
-- [ ] `video_main.c`: unconditional `main()` event loop when built
-      with video; simulator thread with 8 MB stack (fallback to the
-      default stack); deferred SDL startup state machine. Reconcile
-      with `src/core/main.c`.
-- [ ] `video_events.c`: registered user-event IDs, dispatch table,
-      per-event handlers.
-- [ ] `video_window.c`: open handshake via condvar (replaces the
-      20 x 100 ms sleep loop).
-- [ ] `vid_is_active()` replaces the `vid_active` global (VAX
+The code stays in `src/runtime/sim_video.c` for now. It still uses
+`DEVICE`, `sim_debug` and SCP status codes, so moving it into the
+`simvideo` library would make that library depend on the simulator
+core (a link cycle). The split into `video_main.c` / `video_events.c`
+/ `video_window.c` waits until the device interface is opaque.
+
+- [x] `vid_main(argc, argv, sim_main)`: the SDL event loop owns the
+      main thread on every platform (`SIM_VIDEO_MAIN_LOOP` everywhere
+      except the BESM6 SDL hack outside Windows); the simulator runs
+      on an 8 MB thread, falling back to the default stack. If SDL or
+      the thread cannot start, `sim_main` runs directly. Video
+      subsystem startup is deferred to the first window or SHOW VIDEO.
+- [x] One registered user-event type (`SDL_RegisterEvents`) with an
+      event-code enum and a dispatch table (`vid_event_table`, size
+      checked by `_Static_assert`); one handler per event.
+- [x] Requests (open, close, show, screenshot, call) wait on a condvar
+      with a predicate loop, replacing the 20 x 100 ms sleep loop and
+      the `_show_*` / `_screenshot_*` globals. A request made on the
+      loop thread runs directly. Redraws coalesce per window.
+- [x] `vid_is_active()` replaces the `vid_active` global (VAX
       `vax_va.c`, `vax_vc.c`, `vax4xx_va.c`, `vax4xx_vc.c`,
       `vax4xx_ve.c`, and tests).
-- [ ] Remove `vid_thread` and the `SDL_MAIN_AVAILABLE` blocks in
-      `cmake/add_simulator.cmake`. BESM6 keeps its SDL workaround.
-- [ ] Tests: startup state machine, open handshake, event dispatch,
-      all against a fake SDL.
+- [x] `vid_thread`, the old `vid_main` and the `#if
+      SIM_VIDEO_MAIN_LOOP` branches are gone.
+- [x] Tests (`unit-sim-video-sdl` now runs under `vid_main`, dummy
+      driver): tests run beside the loop, the 8 MB stack and its
+      fallback, thread start failure, every event code has a handler,
+      open/close of two windows through the loop, a draw after close is
+      discarded, SHOW VIDEO through the loop, and a screenshot of a
+      drawn pattern read back from the BMP. A fake SDL for the loop
+      itself was not needed: the dummy driver runs the real loop.
+
+Bugs found and fixed on the way:
+
+- `_vid_screenshot` used overlapping channel masks when `sim_end` was
+  0, so screenshots failed on big-endian hosts (and in unit tests).
+- `vid_draw_window` left `vid_dst_last` pointing at a freed buffer
+  when the event push failed.
+- `vid_new_window` error paths called `SDL_Quit()` under other open
+  windows.
+- The event-window cache could return a closed window; lookups now
+  require `vid_ready`.
+- An obsolete "SDL2 2.0.14 bug" dump printed for every trailing event
+  of a closed window; it is now a debug message.
+
+Known limits, for later stages:
+
+- `vid_open_window` links the window list on the simulator thread
+  while the loop walks it (an old race; stage 3 should move list
+  updates onto the loop thread).
+- `SDL_CreateCursor` still runs on the simulator thread.
+- Only Windows was tested here; the main loop on Linux and macOS needs
+  a run on those hosts.
+- The X11 refit on `SDL_WINDOWEVENT_SHOWN` (stage 1) is not done yet.
 
 ### Stage 3: Pixel Buffer and Frame Loop
 
