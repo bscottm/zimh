@@ -914,6 +914,225 @@ static void test_frame_clears_stamps_of_dark_pixels_only(void **state)
     assert_int_equal(pixel_at(4, 3), colors[0][2][shade(1)]);
 }
 
+/* --- Lit-point lists ------------------------------------------------------ */
+
+/* Plot at screen pixel (sx, sy), (0, 0) the top left, as the frame is. */
+static void plot_screen(int sx, int sy, int level)
+{
+    display_point(sx, ypixels - 1 - sy, level, 0);
+}
+
+/* The painted pixel at screen (sx, sy), (0, 0) the top left. */
+static uint32_t screen_pixel(int sx, int sy)
+{
+    return fake.frame[(size_t)sy * fake.init_x + sx];
+}
+
+/* The stamp at screen (sx, sy), (0, 0) the top left. */
+static uint32_t screen_stamp(int sx, int sy)
+{
+    return atomic_load(&stamps[(size_t)sy * xpixels + sx]);
+}
+
+/* A point's tile-local position as the lists store it. */
+#define LOCAL(X, Y) ((uint16_t)(((Y) << TILE_SHIFT) | (X)))
+
+static void test_frame_collects_a_tiles_lit_points(void **state)
+{
+    (void)state;
+
+    plot_screen(5, 0, 3);
+    plot_screen(6, 2, 4);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 2);
+    /* Scan order: top row first, left to right. */
+    assert_int_equal(tile_pts[0].pos[0], LOCAL(5, 0));
+    assert_int_equal(tile_pts[0].stamp[0], STAMP(0, 3, 0));
+    assert_int_equal(tile_pts[0].pos[1], LOCAL(6, 2));
+    assert_int_equal(tile_pts[0].stamp[1], STAMP(0, 4, 0));
+
+    /* A later plot rebuilds the list; nothing is listed twice. */
+    plot_screen(7, 2, 5);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 3);
+    assert_int_equal(tile_pts[0].pos[2], LOCAL(7, 2));
+    assert_int_equal(tile_pts[0].stamp[2], STAMP(0, 5, 0));
+}
+
+static void test_list_positions_are_relative_to_their_tile(void **state)
+{
+    (void)state;
+
+    /* Screen (70, 40) is tile (2, 1), at (6, 8) inside it. */
+    plot_screen(70, 40, 3);
+    run_frame();
+    assert_int_equal(tile_pts[1 * xtiles + 2].n, 1);
+    assert_int_equal(tile_pts[1 * xtiles + 2].pos[0], LOCAL(6, 8));
+    assert_int_equal(tile_pts[0].n, 0);
+}
+
+static void test_step_tick_ages_the_list_without_rescanning(void **state)
+{
+    (void)state;
+
+    plot_screen(5, 0, 3);
+    run_frame();
+
+    /* A stamp that is in the stamps but was never announced by a dirty
+       tile: only a rescan would find it. */
+    atomic_store(&stamps[2 * xpixels + 9], STAMP(0, 4, 0));
+    display_age(VR17_STEP_US, 0);
+    assert_int_equal(run_frame(), 1);
+    assert_int_equal(tile_pts[0].n, 1);
+    assert_int_equal(screen_pixel(5, 0), colors[0][3][shade(1)]);
+    assert_int_equal(screen_pixel(9, 2), BLACK);
+
+    /* A repaint marks the tile, and the rescan finds it. */
+    display_repaint();
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 2);
+    assert_int_equal(screen_pixel(9, 2), colors[0][4][shade(1)]);
+}
+
+static void test_expired_points_leave_the_list_and_clear_their_stamps(void **state)
+{
+    (void)state;
+
+    plot_screen(1, 0, 3); /* step 0 */
+    run_frame();
+    display_age(3 * VR17_STEP_US, 0);
+    plot_screen(2, 0, 3); /* step 3 */
+    plot_screen(3, 0, 3);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 3);
+
+    display_age((LIFETIME - 3) * VR17_STEP_US, 0); /* the first is LIFETIME old */
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 2);
+    assert_int_equal(tile_pts[0].pos[0], LOCAL(2, 0));
+    assert_int_equal(tile_pts[0].pos[1], LOCAL(3, 0));
+    assert_int_equal(screen_stamp(1, 0), 0);
+    assert_int_equal(screen_stamp(2, 0), STAMP(3, 3, 0));
+    assert_int_equal(screen_pixel(1, 0), BLACK);
+    assert_int_equal(screen_pixel(2, 0), colors[0][3][shade(LIFETIME - 3)]);
+    assert_int_equal(screen_pixel(3, 0), colors[0][3][shade(LIFETIME - 3)]);
+}
+
+static void test_replot_after_collection_survives_expiry(void **state)
+{
+    (void)state;
+
+    plot_screen(4, 4, 3);
+    run_frame();
+
+    /* The simulator thread restamps the pixel after the frame collected
+       it, then the frame ages its older list entry past its lifetime. */
+    atomic_store(&stamps[4 * xpixels + 4], STAMP(LIFETIME, 3, 0));
+    tile_age(0, LIFETIME);
+    assert_int_equal(tile_pts[0].n, 0);
+    assert_int_equal(screen_stamp(4, 4), STAMP(LIFETIME, 3, 0));
+}
+
+static void test_full_tile_lists_every_pixel(void **state)
+{
+    (void)state;
+
+    for (int y = 0; y < TILE_SIZE; y++)
+        for (int x = 0; x < TILE_SIZE; x++)
+            plot_screen(x, y, 1 + (x + y) % 4);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, TILE_SIZE * TILE_SIZE);
+    for (int y = 0; y < TILE_SIZE; y++)
+        for (int x = 0; x < TILE_SIZE; x++)
+            assert_int_equal(screen_pixel(x, y), colors[0][1 + (x + y) % 4][shade(0)]);
+}
+
+/* Check every painted pixel of tile 0 against what its stamp says. */
+static void check_tile_against_stamps(uint32_t now)
+{
+    for (int y = 0; y < TILE_SIZE; y++) {
+        for (int x = 0; x < TILE_SIZE; x++) {
+            uint32_t s = screen_stamp(x, y);
+            uint32_t expect = BLACK;
+
+            if (s != 0) {
+                uint32_t age = step_age(now, STAMP_STEP(s));
+
+                assert_true(age < LIFETIME);
+                expect = colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][AGE_SHADE(age)];
+            }
+            assert_int_equal(screen_pixel(x, y), expect);
+        }
+    }
+}
+
+static void test_list_paints_what_the_stamps_say(void **state)
+{
+    (void)state;
+
+    /* A third of the tile is replotted each step, with mixed levels, so
+       the tile holds points of several ages. */
+    for (int round = 0; round < 6; round++) {
+        for (int i = 0; i < TILE_SIZE * TILE_SIZE; i++)
+            if ((i + round) % 3 == 0)
+                plot_screen(i % TILE_SIZE, i / TILE_SIZE, 1 + i % 4);
+        display_age(VR17_STEP_US, 0);
+    }
+    run_frame();
+    check_tile_against_stamps(atomic_load(&now_step));
+
+    /* Later the oldest rounds have expired and the rest are older. */
+    display_age((LIFETIME - 3) * VR17_STEP_US, 0);
+    run_frame();
+    check_tile_against_stamps(atomic_load(&now_step));
+    assert_true(tile_pts[0].n > 0);
+    assert_true(tile_pts[0].n < TILE_SIZE * TILE_SIZE);
+}
+
+static void test_dark_tile_releases_its_list(void **state)
+{
+    (void)state;
+
+    plot_screen(5, 0, 3);
+    run_frame();
+    assert_non_null(tile_pts[0].pos);
+    assert_non_null(tile_pts[0].stamp);
+
+    display_age(LIFETIME * VR17_STEP_US, 0);
+    run_frame();
+    assert_int_equal(nactive, 0);
+    assert_null(tile_pts[0].pos);
+    assert_null(tile_pts[0].stamp);
+    assert_int_equal(tile_pts[0].n, 0);
+
+    /* The tile can be lit again. */
+    plot_screen(6, 0, 3);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 1);
+    assert_int_equal(tile_pts[0].pos[0], LOCAL(6, 0));
+}
+
+static void test_close_frees_the_lists_and_reinit_starts_empty(void **state)
+{
+    (void)state;
+
+    plot_screen(5, 0, 3);
+    run_frame();
+    assert_non_null(tile_pts);
+
+    display_close(device);
+    assert_null(tile_pts);
+
+    reset_fake();
+    assert_int_equal(display_init(DIS_VR17, RES_FULL, &test_device), 1);
+    assert_non_null(tile_pts);
+    assert_int_equal(tile_pts[0].n, 0);
+    assert_null(tile_pts[0].pos);
+    plot_screen(5, 0, 3);
+    run_frame();
+    assert_int_equal(tile_pts[0].n, 1);
+}
+
 /* --- Two threads ---------------------------------------------------------- */
 
 #define STRESS_STEPS 400
@@ -1386,6 +1605,15 @@ int main(void)
         DISPLAY_TEST(test_stopped_simulator_freezes_the_display),
         DISPLAY_TEST(test_repaint_redraws_every_tile),
         DISPLAY_TEST(test_frame_clears_stamps_of_dark_pixels_only),
+        DISPLAY_TEST(test_frame_collects_a_tiles_lit_points),
+        DISPLAY_TEST(test_list_positions_are_relative_to_their_tile),
+        DISPLAY_TEST(test_step_tick_ages_the_list_without_rescanning),
+        DISPLAY_TEST(test_expired_points_leave_the_list_and_clear_their_stamps),
+        DISPLAY_TEST(test_replot_after_collection_survives_expiry),
+        DISPLAY_TEST(test_full_tile_lists_every_pixel),
+        DISPLAY_TEST(test_list_paints_what_the_stamps_say),
+        DISPLAY_TEST(test_dark_tile_releases_its_list),
+        DISPLAY_TEST(test_close_frees_the_lists_and_reinit_starts_empty),
         DISPLAY_TEST(test_frames_race_plotting_without_losing_points),
         DISPLAY_TEST(test_light_pen_hits_within_radius),
         DISPLAY_TEST(test_light_pen_absent_never_hits),

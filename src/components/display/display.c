@@ -48,6 +48,7 @@
 #include "display.h"
 #include "sim_types.h"
 #include "ws.h"
+#include "xalloc.h"
 
 /*
  * The user may select (at compile time) how big a window is used to
@@ -414,7 +415,22 @@ static int step_elapsed;                /* simulated us into the current step */
 static bool any_lit;                    /* anything plotted since init */
 static uint32_t last_lit_step;          /* the step of the latest plot */
 
+/*
+ * The lit points of one active tile, as display_frame() last read them
+ * from the stamps. Aging and painting walk this list instead of the
+ * tile's 1,024 stamps, most of which are dark. pos[i] is the point's
+ * tile-local position, (y << TILE_SHIFT) | x, and stamp[i] the stamp
+ * read there. Both arrays are allocated, with room for a whole tile, when
+ * the tile first has a point, and freed when it leaves the active list.
+ */
+struct tile_points {
+    uint16_t *pos;
+    uint32_t *stamp;
+    int n;
+};
+
 /* display_frame() only. */
+static struct tile_points *tile_pts;    /* per tile, see struct tile_points */
 static int xtiles, ytiles;
 static int *active;                     /* tiles with lit pixels, dense */
 static int nactive;
@@ -516,6 +532,19 @@ activate_tile(int tile)
     active[nactive++] = tile;
 }
 
+/* Free a tile's point list. It is empty again, and allocated on demand. */
+static void
+tile_release(int tile)
+{
+    struct tile_points *tp = &tile_pts[tile];
+
+    free(tp->pos);
+    free(tp->stamp);
+    tp->pos = NULL;
+    tp->stamp = NULL;
+    tp->n = 0;
+}
+
 /* Remove the tile at active[slot] by moving the last one into its place. */
 static void
 deactivate_slot(int slot)
@@ -526,48 +555,129 @@ deactivate_slot(int slot)
     active[slot] = last;
     active_slot[last] = slot;
     active_slot[tile] = -1;
+    tile_release(tile);
+}
+
+/* The screen rectangle of a tile; those on the right and bottom edges are clipped. */
+static void
+tile_rect(int tile, int *x0, int *y0, int *w, int *h)
+{
+    *x0 = (tile % xtiles) << TILE_SHIFT;
+    *y0 = (tile / xtiles) << TILE_SHIFT;
+    *w = (xpixels - *x0 < TILE_SIZE) ? xpixels - *x0 : TILE_SIZE;
+    *h = (ypixels - *y0 < TILE_SIZE) ? ypixels - *y0 : TILE_SIZE;
 }
 
 /*
- * Recompute one tile's pixels for step now and draw it. Pixels that
- * have gone dark have their stamps cleared (unless the simulator thread
- * has just replaced them), so an idle display's stamps cannot alias
- * when the step clock wraps. Returns true if anything in it is lit.
+ * Rebuild a tile's point list from the stamps: one scan of its pixels,
+ * in order, top row first. Done when the simulator thread has changed
+ * the tile, since only a plot can add a point to it; the list is stale
+ * for nothing else. The arrays are allocated at the first point found,
+ * so a repaint that touches every tile allocates only for the lit ones.
  */
-static bool
-draw_tile(int tile, uint32_t now)
+static void
+tile_collect(int tile)
 {
-    int x0 = (tile % xtiles) << TILE_SHIFT;
-    int y0 = (tile / xtiles) << TILE_SHIFT;
-    int w = (xpixels - x0 < TILE_SIZE) ? xpixels - x0 : TILE_SIZE;
-    int h = (ypixels - y0 < TILE_SIZE) ? ypixels - y0 : TILE_SIZE;
-    uint32_t black = colors[0][0][0];
-    bool lit = false;
+    struct tile_points *tp = &tile_pts[tile];
+    int x0, y0, w, h;
     int x, y;
 
+    tile_rect(tile, &x0, &y0, &w, &h);
+    tp->n = 0;
     for (y = 0; y < h; y++) {
         _Atomic uint32_t *row = stamps + (size_t)(y0 + y) * (size_t)xpixels + x0;
-        uint32_t *out = tile_pixels + y * w;
 
         for (x = 0; x < w; x++) {
             uint32_t s = atomic_load_explicit(&row[x], memory_order_relaxed);
-            uint32_t age;
 
-            out[x] = black;
             if (s == 0)
                 continue;
-            age = step_age(now, STAMP_STEP(s));
-            if (age >= LIFETIME) {
-                atomic_compare_exchange_strong_explicit(&row[x], &s, 0,
-                    memory_order_relaxed, memory_order_relaxed);
-                continue;
+            if (tp->pos == NULL) {
+                tp->pos = xmalloc(TILE_SIZE * TILE_SIZE * sizeof(*tp->pos));
+                tp->stamp = xmalloc(TILE_SIZE * TILE_SIZE * sizeof(*tp->stamp));
             }
-            out[x] = colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][AGE_SHADE(age)];
-            lit = true;
+            tp->pos[tp->n] = (uint16_t)((y << TILE_SHIFT) | x);
+            tp->stamp[tp->n++] = s;
         }
     }
+}
+
+/*
+ * Drop the points of a tile that have lived LIFETIME steps by step now,
+ * keeping the others in order. A dropped point has its stamp cleared
+ * (unless the simulator thread has just replaced it; the plot marked the
+ * tile, so the next frame collects the new stamp), so an idle display's
+ * stamps cannot alias when the step clock wraps. Touches no dark pixels.
+ */
+static void
+tile_age(int tile, uint32_t now)
+{
+    struct tile_points *tp = &tile_pts[tile];
+    _Atomic uint32_t *origin;
+    int x0, y0, w, h;
+    int i, kept = 0;
+
+    tile_rect(tile, &x0, &y0, &w, &h);
+    origin = stamps + (size_t)y0 * (size_t)xpixels + x0;
+    for (i = 0; i < tp->n; i++) {
+        uint32_t s = tp->stamp[i];
+        int p = tp->pos[i];
+
+        if (step_age(now, STAMP_STEP(s)) >= LIFETIME) {
+            _Atomic uint32_t *at = origin + (size_t)(p >> TILE_SHIFT) * (size_t)xpixels
+                                          + (p & (TILE_SIZE - 1));
+
+            atomic_compare_exchange_strong_explicit(at, &s, 0,
+                memory_order_relaxed, memory_order_relaxed);
+            continue;
+        }
+        tp->pos[kept] = tp->pos[i];
+        tp->stamp[kept++] = tp->stamp[i];
+    }
+    tp->n = kept;
+}
+
+/*
+ * Paint a tile as step now sees it: black, with each listed point in the
+ * color for its age, level and beam color. This is the CPU rasterizer
+ * sink of the point list; the list has been aged already.
+ */
+static void
+tile_paint(int tile, uint32_t now)
+{
+    struct tile_points *tp = &tile_pts[tile];
+    uint32_t black = colors[0][0][0];
+    int x0, y0, w, h;
+    int i;
+
+    tile_rect(tile, &x0, &y0, &w, &h);
+    for (i = 0; i < w * h; i++)
+        tile_pixels[i] = black;
+    for (i = 0; i < tp->n; i++) {
+        uint32_t s = tp->stamp[i];
+        int x = tp->pos[i] & (TILE_SIZE - 1);
+        int y = tp->pos[i] >> TILE_SHIFT;
+
+        tile_pixels[y * w + x] =
+            colors[STAMP_COLOR(s)][STAMP_LEVEL(s)][AGE_SHADE(step_age(now, STAMP_STEP(s)))];
+    }
     ws_draw(x0, y0, w, h, tile_pixels);
-    return lit;
+}
+
+/*
+ * Redraw one tile for step now. If the simulator thread has changed the
+ * tile since it was last drawn, rescan its stamps for points first;
+ * otherwise age the points already listed. Returns true if any point of
+ * the tile is still lit.
+ */
+static bool
+draw_tile(int tile, uint32_t now, bool rescan)
+{
+    if (rescan)
+        tile_collect(tile);
+    tile_age(tile, now);
+    tile_paint(tile, now);
+    return tile_pts[tile].n > 0;
 }
 
 /*
@@ -595,10 +705,12 @@ display_frame(void *arg)
     /* Backwards, so that a removal moves an already visited tile. */
     for (i = nactive - 1; i >= 0; i--) {
         tile = active[i];
-        if (!stepped && !tile_stale[tile])
+        bool stale = tile_stale[tile];
+
+        if (!stepped && !stale)
             continue;
         tile_stale[tile] = false;
-        if (!draw_tile(tile, now))
+        if (!draw_tile(tile, now, stale))
             deactivate_slot(i);
     }
 }
@@ -1075,6 +1187,12 @@ find_type(enum display_type type)
 static void
 free_tiles(void)
 {
+    if (tile_pts != NULL) {
+        for (int tile = 0; tile < xtiles * ytiles; tile++)
+            tile_release(tile);
+    }
+    free(tile_pts);
+    tile_pts = NULL;
     free(stamps);
     free(tile_dirty);
     free(active);
@@ -1107,7 +1225,8 @@ alloc_tiles(void)
     active = calloc(ntiles, sizeof(*active));
     active_slot = calloc(ntiles, sizeof(*active_slot));
     tile_stale = calloc(ntiles, sizeof(*tile_stale));
-    if (!stamps || !tile_dirty || !active || !active_slot || !tile_stale) {
+    tile_pts = calloc(ntiles, sizeof(*tile_pts));
+    if (!stamps || !tile_dirty || !active || !active_slot || !tile_stale || !tile_pts) {
         free_tiles();
         return false;
         }

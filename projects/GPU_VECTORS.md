@@ -90,8 +90,11 @@ That has three costs:
    blend) all need a CPU rasterizer. So there are two renderers behind
    one interface, chosen when the window opens. The stamp and tile code
    is that CPU renderer.
-6. **Renderer support.** Render targets and the maximum blend work on
-   Direct3D 11, Metal and OpenGL. Check each, and fall back to the CPU
+6. **Renderer support.** The default renderer on Windows is Direct3D 9
+   (it reports the target-texture flag), not Direct3D 11. Render
+   targets and the maximum blend should work on Direct3D 9 and 11,
+   Metal and OpenGL, but the maximum blend on Direct3D 9 is not
+   verified. Check each, and fall back to the CPU
    path when `SDL_ComposeCustomBlendMode()` is not supported.
 7. **Per simulator.** Point-only displays (PDP-1 Type 30, TX-0) gain
    sharp scaling but no speed. VT11 text is strokes and gains both.
@@ -100,8 +103,188 @@ That has three costs:
    `imlac_crt.c`, `linc_crt.c`, `tt2500_crt.c`, `ka10_iii.c`) and the
    display components (`vt11.c`, `type340.c`, `iii.c`, `ng.c`).
 
+## Intermediate Step: Sparse Lit-Point Lists
+
+A smaller step that can land before the segment ring, and that the ring
+design reuses. Today `draw_tile()` scans all 1,024 stamps of every
+active 32x32 tile on each step, writes 1,024 colors into the CPU frame
+buffer (`vid_draw_window`), and `vid_upload` pushes the dirty rectangle
+to the texture. A line crossing a tile lights about 32 of its 1,024
+pixels but costs the same as a full tile. Make the cost follow the
+lit pixels, and plot them in bulk.
+
+### Design
+
+- The simulator thread is unchanged. It keeps the dense atomic
+  `stamps[]`: a store by (x, y) is O(1) and lock-free, and
+  `stamp_pixel()` needs the old stamp for the brighten rule and the
+  skip-if-unchanged rule. A sparse list written from that thread would
+  need a concurrent slot allocator and would collect duplicates on every
+  re-plot.
+- The display thread owns a per-tile list of lit points, kept as
+  parallel arrays: `SDL_Point pt[]` and the stamp for each point, so the
+  points can be handed to SDL as one slice. The list is rebuilt from the
+  dense stamps (one 1,024-entry scan, as today) only when the tile is
+  dirty. On a step tick without new plots, aging walks the list and
+  never touches the dark pixels. A point whose age passes `LIFETIME`
+  drops out of the list and has its stamp cleared, as `draw_tile()` does
+  now.
+- Plotting buckets the points by final color (the
+  `colors[color][level][shade]` value) with a counting sort. Each
+  non-empty bucket costs one `SDL_SetRenderDrawColor` and one
+  `SDL_RenderDrawPoints`.
+- The same arrays later feed `SDL_RenderGeometry` with a color per
+  vertex, which removes the buckets and is the GPU-friendly form.
+- Draw into a persistent `SDL_TEXTUREACCESS_TARGET` texture of
+  `xpixels` by `ypixels`. For each tile to redraw: set the clip
+  rectangle to the tile, fill it black, draw its points. `vid_update`
+  then copies the target to the window as it copies the streaming
+  texture now, so the scale filter choice is unchanged. The alternative,
+  clearing and redrawing every lit point on every present, gives up the
+  incremental redraw.
+
+### Screen capture
+
+The backbuffer is undefined after `SDL_RenderPresent`, so a capture
+that reads it must run before the present. With a persistent target the
+pixels survive presents and `SDL_RenderReadPixels` can read the target
+at any point on the SDL thread. The frame callback already runs on the
+SDL thread immediately before `vid_present` (`vid_service_windows`).
+Two changes follow:
+
+- The renderer is not thread-safe, so a screenshot request must be
+  marshaled to the SDL thread, the way `vid_request` already does.
+- `_vid_screenshot` copies the CPU frame buffer (`vid_copy_frame`),
+  which these windows would stop filling. It needs a capture hook that
+  reads the target instead. `vid_read_texture` already reads a texture
+  back through a render target, and is the model.
+
+### Measurements (2026-12-30)
+
+Temporary counters in `display_frame()` and `draw_tile()` (not
+committed), RelWithDebInfo on Windows, 1024x1024 display, 32x32 tiles.
+`display_frame()` runs about 100 times a second.
+
+| | VT11 (Lunar Lander) | Imlac (SSV on ITS) |
+|---|---|---|
+| Active tiles | about 68 | 27 to 357 (peak 417) |
+| Lit pixels per drawn tile | about 78 of 1,024 | 50 to 93 |
+| Time per drawn tile | about 2.5 us | 2.4 to 3.6 us |
+| Time in `display_frame()` | 175 us per frame | up to 730 us per frame |
+| Share of one core (SDL thread) | about 1.8% | up to 7% |
+
+Tiles drawn per second by lit-pixel count, in the busiest steady state
+of each run:
+
+| Lit pixels | VT11 | Imlac (357 active tiles) |
+|---|---|---|
+| 1 to 32 | 2,800 | 3,600 |
+| 33 to 128 | 3,000 | 18,300 |
+| 129 to 256 | 300 | 1,000 |
+| 257 to 512 | 800 | 0 |
+| 513 and up | 0 | 0 |
+
+What this says:
+
+- About 93% of the pixels `draw_tile()` scans are dark. A sparse list
+  would cut that loop by roughly 14x.
+- The CPU saving is small in absolute terms (at most 7% of one core on
+  the SDL thread, in the densest Imlac screen seen). The case for the
+  change is the GPU path and sharp scaling more than speed.
+- No tile was more than half lit on the Imlac, and the VT11's densest
+  tiles (about 800 a second, probably text rows) were a quarter to a
+  half lit. A dense-path fallback looks unnecessary for these two; it is
+  not yet known for the PDP-1 (P7).
+
+### Upload and present measurements (2026-12-30)
+
+Temporary timers in `vid_upload()` and `vid_update()` (not committed;
+saved as a patch in `tmp/measurement-timers.patch`), same build. Per
+second, the SDL thread, in the steady state of each run. These are the
+default renderer, which is Direct3D 9 (`direct3d`), not Direct3D 11.
+
+| | PDP-1 (Spacewar, P7) | Imlac (SSV on ITS) |
+|---|---|---|
+| Presents per second | about 61 | about 60 |
+| Dirty rectangle, share of frame | 70 to 87% (max 100%) | 63 to 66% (max 73%) |
+| `SDL_UpdateTexture` | about 100 us | 300 to 340 us |
+| `SDL_RenderClear` + `SDL_RenderCopy` | 2.6 us | 2.7 us |
+| `SDL_RenderPresent` | 1.16 to 1.24 ms | 1.09 to 1.21 ms |
+| `display_frame()` | 80 to 100 us, 100/s | 690 to 830 us, 100/s |
+
+As a share of one core: the present is about 7% on both, the upload
+0.6% (PDP-1) to 2% (Imlac), and `display_frame()` 1% (PDP-1) to 7%
+(Imlac).
+
+What this says:
+
+- The dirty region is one bounding rectangle (`vid_rect_union`), and it
+  does cover most of the frame: scattered tiles upload 63 to 87% of it.
+  It is cheap anyway, because a streaming upload of a few MB costs
+  100 to 340 us.
+- On Direct3D 9 the present costs more than everything else on the SDL
+  thread combined, on both simulators, and does not depend on how the
+  tiles are produced. Sparse lists and per-tile points cannot reduce
+  it. It is not waiting for vsync: the default renderer is not vsynced,
+  forcing vsync off changed nothing (886 to 972 us), and forcing it on
+  raised the present to 1.1 to 6.2 ms. `SDL_RenderFlush` before the
+  present took about 110 us, so nearly all of it is the swap itself.
+- Direct3D 11 (`SDL_RENDER_DRIVER=direct3d11`, Imlac, dirty region 19 to
+  65%) moves the cost: the present drops to 70 to 120 us, but
+  `SDL_UpdateTexture` rises to about 0.5 ms (20% dirty) and 1 ms (65%
+  dirty). The total is about 0.3 to 0.4 ms per frame lower, roughly 2%
+  of a core. The runs drew different screens, so this is an estimate.
+- So a persistent render target saves the upload and the CPU frame
+  buffer writes: up to 2% of a core on D3D9, up to about 6% on D3D11.
+  It does not change the D3D9 present.
+- PDP-1 tiles are mostly sparse (about 2,400 of 2,750 drawn tiles have
+  1 to 32 lit pixels), but about 5% have more than 256 and some report
+  more than 512. The dense-path fallback question is still open for P7.
+- Not measured: the PDP-1 under D3D11, and end-to-end latency (D3D11
+  may defer a wait to the next frame that the SDL thread's own timers do
+  not show).
+- Why the default is D3D9 is not known. Switching the default to D3D11
+  affects every simulator with a window; that is a separate question
+  and not part of this refactor.
+
+### Risks and open questions
+
+- Dense content (VT11 text, P7 persistence with much of the screen lit)
+  may be slower with one point per draw than with the dense blit,
+  especially on the software renderer. Measure lit pixels per active
+  tile on the Imlac, PDP-1 and VT11 first, and pick a density threshold
+  above which a tile keeps the dense path.
+- The CPU path stays for the dummy driver and the unit tests. Make the
+  point list the one aging code path with two sinks: a CPU rasterizer
+  into `tile_pixels`, and the point plotter. Tests then check the
+  bucket contents rather than reading pixels back.
+- `GPU_VECTORS.md`'s note that the software renderer has no render
+  targets needs checking against the SDL version in use; the plan
+  depends on it. `vid_read_texture` already falls back to the
+  backbuffer when `SDL_RenderTargetSupported()` is false.
+- What carries over to the segment ring: the lit-point arrays, the
+  target texture and the capture hook. What does not: the per-tile
+  rebuild from dense stamps.
+
 ## Plan
 
+- [x] Measure lit pixels per active tile on the Imlac, PDP-1 and VT11,
+      and the time `draw_tile()` and the upload take per frame (see
+      Measurements; the VT11 was not re-run for the upload).
+- [x] Split `draw_tile()` into aging (stamps to a lit-point list) and
+      the CPU rasterizer sink: `tile_collect()`, `tile_age()` and
+      `tile_paint()` in `display.c`, with tests on the list. Not done
+      yet: the point plotter sink and its color buckets, which wait for
+      the target texture. The list stores tile-local `uint16_t`
+      positions and stamps (not `SDL_Point`), so `display.c` stays free
+      of SDL; the plotter converts them. Measured (same timers as
+      above, uncommitted): `display_frame()` on the PDP-1 went from 80
+      to 100 us to 42 to 62 us; on the Imlac at about 357 active tiles,
+      from 690 to 830 us to 410 to 500 us.
+- [ ] Add the target texture, the bulk plotter and the capture hook,
+      and confirm with screenshots that the picture matches the CPU
+      path.
+- [ ] Choose the density threshold from the measurements.
 - [ ] Write the segment ring buffer and its tests.
 - [ ] Prototype the GPU renderer for the Imlac (P31, one component) and
       compare the screen with the CPU path at 100% and 96%.
