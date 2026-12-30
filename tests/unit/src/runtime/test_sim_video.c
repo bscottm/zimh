@@ -47,6 +47,9 @@ static void test_no_video_stubs_report_unavailable(void **state)
     vid_draw_window(NULL, 1, 2, 3, 4, &pixel);
     vid_refresh();
     vid_refresh_window(NULL);
+    vid_plot_window(NULL, 0, 0, 1, 1, 0, 0, 0, NULL, NULL);
+    assert_false(vid_is_gpu_frame_window(NULL));
+    assert_false(vid_take_target_lost(NULL));
     vid_beep();
     vid_set_beep_duration(BEEP_SHORT);
     assert_int_equal(vid_set_frame_callback(NULL, 10, NULL, NULL), SCPE_NOFNC);

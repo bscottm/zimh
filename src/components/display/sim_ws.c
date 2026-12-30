@@ -42,6 +42,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "display.h"
 #include "sim_types.h"
@@ -402,11 +403,25 @@ ws_clear(void)
     return true;
 }
 
+/*
+ * True if the user asked for the window's frame to be kept on the GPU:
+ * ZIMH_DISPLAY_GPU set to anything but empty or "0". Off by default
+ * until the picture has been checked on every renderer.
+ */
+static bool
+ws_gpu_requested(void)
+{
+    const char *value = getenv ("ZIMH_DISPLAY_GPU");
+
+    return value != NULL && value[0] != '\0' && strcmp (value, "0") != 0;
+}
+
 /* called from display layer on first display op */
 bool
 ws_init(const char *name, int xp, int yp, struct DEVICE *dptr)
 {
-    if (vid_open_window (&window, dptr, name, xp, yp, 0) != SCPE_OK) {
+    if (vid_open_window (&window, dptr, name, xp, yp,
+                         ws_gpu_requested () ? SIM_VID_GPU_FRAME : 0) != SCPE_OK) {
         window = NULL;
         return false;
         }
@@ -437,11 +452,16 @@ ws_shutdown(void)
     xpixels = ypixels = 0;
 }
 
-/* sim_video's frame callback signature, adapted to display.c's. */
+/*
+ * sim_video's frame callback signature, adapted to display.c's. A render
+ * target that was reset has lost its picture, so display.c is told to
+ * repaint every tile before it draws this frame.
+ */
 static void
 ws_frame(VID_DISPLAY *vptr, void *arg)
 {
-    (void)vptr;
+    if (vid_take_target_lost (vptr))
+        display_repaint ();
     if (frame_fn)
         frame_fn (arg);
 }
@@ -473,50 +493,42 @@ ws_draw(int x, int y, int w, int h, const uint32_t *pixels)
 }
 
 /*
- * Not yet: plotting only pays when the window is drawn into on the GPU,
- * where a tile's points go straight to a render target and the frame
- * buffer and its texture upload are skipped. sim_video has no such mode
- * yet (see projects/GPU_VECTORS.md), so display.c keeps sending pixels.
+ * Plotting pays only when sim_video keeps the window's frame on the GPU:
+ * a tile's points then go straight to a render target, and the frame
+ * buffer and its texture upload are skipped. That was asked for at
+ * ws_init(), and the video layer says here whether it was granted.
  */
 bool
 ws_can_plot(void)
 {
-    return false;
+    return window != NULL && vid_is_gpu_frame_window (window);
 }
 
 /*
- * Repaint one tile from its runs of points: build the tile's pixels,
- * black with each run's points set, and draw them as ws_draw() would.
- * This is correct on any window, so a caller that plots without asking
- * ws_can_plot() still gets the right picture; it just does not get the
- * saving. Does nothing if the window is not open or the tile's pixels
- * cannot be allocated.
+ * Repaint one tile from its runs of points. The two structures carry
+ * the same information, but belong to different layers, so the runs are
+ * copied (a tile has few). Does nothing if the window is not open.
  */
 void
 ws_plot(const struct ws_tile_plot *tp)
 {
-    size_t npixels = (size_t)tp->w * (size_t)tp->h;
-    uint32_t *pixels;
-    size_t i;
-    int r, k, at = 0;
+    VID_PLOT_RUN *runs = NULL;
+    int r;
 
     if (!window)
         return;
-    pixels = (uint32_t *)malloc (npixels * sizeof(*pixels));
-    if (!pixels)
-        return;
-    for (i = 0; i < npixels; i++)
-        pixels[i] = tp->black;
-    for (r = 0; r < tp->nruns; r++) {
-        for (k = 0; k < tp->runs[r].n; k++, at++) {
-            int col = tp->pos[at] & ((1 << tp->pos_shift) - 1);
-            int row = tp->pos[at] >> tp->pos_shift;
-
-            pixels[(size_t)row * (size_t)tp->w + (size_t)col] = tp->runs[r].pixel;
+    if (tp->nruns > 0) {
+        runs = (VID_PLOT_RUN *)malloc ((size_t)tp->nruns * sizeof(*runs));
+        if (!runs)
+            return;
+        for (r = 0; r < tp->nruns; r++) {
+            runs[r].pixel = tp->runs[r].pixel;
+            runs[r].n = tp->runs[r].n;
             }
         }
-    vid_draw_window (window, tp->x, tp->y, tp->w, tp->h, pixels);
-    free (pixels);
+    vid_plot_window (window, tp->x, tp->y, tp->w, tp->h, tp->black, tp->pos_shift,
+                     tp->nruns, runs, tp->pos);
+    free (runs);
 }
 
 uint32_t

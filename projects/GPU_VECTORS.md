@@ -284,21 +284,29 @@ What this says:
       and `tile_plot()` in `display.c` (a counting sort by color key,
       one run per color), and `ws_can_plot()` and `ws_plot()` in
       `ws.h`. `display.c` asks `ws_can_plot()` once after `ws_init()`.
-      `sim_ws.c` implements `ws_plot()` by building the tile's pixels,
-      so it is always correct, but `ws_can_plot()` returns false until
-      the next item, so production still sends pixels. Tests check the
-      runs and that a plotted frame equals a drawn one.
-- [ ] Add the render-target window mode to `sim_video.c` and make
-      `ws_can_plot()` true when it is available: a persistent
-      `SDL_TEXTUREACCESS_TARGET` texture in place of the streaming one,
-      a call that runs on the SDL thread to clip to the tile, fill it
-      black and draw each run with `SDL_SetRenderDrawColor` and
-      `SDL_RenderDrawPoints`, presents of the target without an upload,
-      a screenshot hook that reads the target (see Screen capture), and
-      a redraw of every tile after `SDL_RENDER_TARGETS_RESET` (Direct3D
-      9 loses target contents on a device reset; `display_repaint()` is
-      the hook). Confirm with screenshots that the picture matches the
-      CPU path, and measure the SDL thread again.
+      `sim_ws.c` passes `ws_plot()` on to `vid_plot_window()`, and
+      `ws_can_plot()` says whether the window got a GPU frame (next
+      item). Tests check the runs and that a plotted frame equals a
+      drawn one.
+- [x] Add the render-target window mode to `sim_video.c`
+      (`SIM_VID_GPU_FRAME`): the window's texture is a
+      `SDL_TEXTUREACCESS_TARGET` one if the renderer has them, drawn
+      only by `vid_plot_window()` (fill the tile black, then one
+      `SDL_RenderDrawPoints` per run), presented with no upload, read
+      by screenshots, and flagged by `vid_take_target_lost()` after
+      `SDL_RENDER_TARGETS_RESET` or `SDL_RENDER_DEVICE_RESET`, which
+      makes `sim_ws.c` call `display_repaint()`. The frame callback
+      selects the target once per frame so SDL batches the plots. On a
+      window with a frame buffer `vid_plot_window()` builds the tile's
+      pixels and draws them, so it is right everywhere. Tests run on the
+      dummy driver's software renderer.
+      **Off by default:** `sim_ws.c` asks for it only when
+      `ZIMH_DISPLAY_GPU` is set to something other than empty or `0`.
+- [ ] Check the GPU frame on real renderers (Direct3D 9 and 11 here;
+      Metal and OpenGL elsewhere): that points land on the same pixels as
+      the CPU path (SDL's point rasterization differs by renderer), that
+      screenshots match, that a device reset recovers, and measure the
+      SDL thread again. Then decide the default.
 - [ ] Choose the density threshold from the measurements.
 - [ ] Write the segment ring buffer and its tests.
 - [ ] Prototype the GPU renderer for the Imlac (P31, one component) and

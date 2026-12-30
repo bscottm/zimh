@@ -170,6 +170,7 @@ t_stat vid_open (DEVICE *dptr, const char *title, uint32_t width, uint32_t heigh
                                                             /* code responsible for cursor display in video) */
 #define SIM_VID_IGNORE_VBAR         2                       /* ignore video buffer aspect ratio */
 #define SIM_VID_RESIZABLE           4                       /* video screen is resizable */
+#define SIM_VID_GPU_FRAME           8                       /* keep the frame on the GPU (see vid_plot_window) */
 typedef void (*VID_QUIT_CALLBACK)(void);
 t_stat vid_register_quit_callback (VID_QUIT_CALLBACK callback);
 
@@ -256,6 +257,39 @@ t_stat vid_set_alpha_mode (VID_DISPLAY *vptr, int mode);
  */
 typedef void (*VID_FRAME_CALLBACK)(VID_DISPLAY *vptr, void *arg);
 t_stat vid_set_frame_callback (VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg);
+
+/*
+ * GPU frames.  A window opened with SIM_VID_GPU_FRAME keeps its frame in
+ * a render target texture instead of uploading a frame buffer to a
+ * streaming one, if the renderer can (vid_is_gpu_frame_window() says
+ * whether it did).  It starts black, and only vid_plot_window() changes
+ * it: vid_draw_window() still fills the frame buffer, but that is never
+ * uploaded or shown.  Screenshots read the target.  A frame callback's
+ * plots are presented without a refresh, as its draws are.
+ *
+ * vid_plot_window() repaints one w by h tile at (x, y): fill it with
+ * black, then set points to the pixel of the run they belong to.  A point
+ * is a tile-local position, (row << pos_shift) | column; positions
+ * outside the tile are ignored.  The runs' counts add up to the length of
+ * pos, and nruns may be 0, which only clears the tile.  On a GPU frame
+ * window it must be called on the SDL thread, which means from the
+ * frame callback; the tile's pixels are never built.  On any other
+ * window it builds them and draws them like vid_draw_window(), from any
+ * thread, so a caller gets the right picture either way.
+ *
+ * A render target can lose its contents (a Direct3D device reset).  The
+ * SDL thread notes that, and vid_take_target_lost() returns true once per
+ * loss, so the frame callback can plot every tile again before drawing.
+ */
+typedef struct {
+    uint32_t pixel;
+    int32_t n;
+} VID_PLOT_RUN;
+
+bool vid_is_gpu_frame_window (VID_DISPLAY *vptr);
+void vid_plot_window (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black,
+                      int pos_shift, int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos);
+bool vid_take_target_lost (VID_DISPLAY *vptr);
 
 /* How long vid_beep() sounds.  vid_beep() never waits for its beep; a
    beep made while one plays follows it after a short gap. */

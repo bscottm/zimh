@@ -99,6 +99,11 @@ int sim_video_test_event_count(void);
    pixels.  Returns false if the window has no frame buffer. */
 bool sim_video_test_read_frame(VID_DISPLAY *vptr, uint32_t *pixels);
 
+/* Copy what vptr shows (vid_width x vid_height ARGB8888 pixels) to
+   pixels: its frame buffer, or for a GPU frame window its render target,
+   read on the SDL thread. Returns false if there is nothing to read. */
+bool sim_video_test_read_screen(VID_DISPLAY *vptr, uint32_t *pixels);
+
 /* How many times the SDL thread has presented vptr for a refresh or a
    frame callback since it opened (presents for window exposure and
    resizing are not counted). */

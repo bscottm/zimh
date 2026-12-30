@@ -1149,6 +1149,309 @@ static void test_cursor_is_made_on_the_loop(void **state)
     free(w);
 }
 
+/* --- GPU frame windows ---------------------------------------------------- */
+
+#define RED   0xffff0000u
+#define GREEN 0xff00ff00u
+
+typedef struct {
+    VID_DISPLAY *w;
+    int x, y, tw, th;
+    int shift;
+    int nruns;
+    const VID_PLOT_RUN *runs;
+    const uint16_t *pos;
+} plot_args;
+
+static void plot_now(void *arg)
+{
+    plot_args *a = (plot_args *)arg;
+
+    vid_plot_window(a->w, a->x, a->y, a->tw, a->th, BLACK, a->shift, a->nruns, a->runs, a->pos);
+}
+
+/* Plot a tile on the SDL thread, as a frame callback would. */
+static void plot_on_loop(plot_args *a)
+{
+    assert_int_equal(sim_video_test_call(plot_now, a), SCPE_OK);
+}
+
+/* What the window shows, as a frame of w by h pixels. */
+static void read_screen(VID_DISPLAY *w, uint32_t *frame)
+{
+    assert_true(sim_video_test_read_screen(w, frame));
+}
+
+static void test_gpu_frame_is_granted_when_asked_for(void **state)
+{
+    VID_DISPLAY *plain = NULL, *gpu = NULL;
+
+    (void)state;
+    assert_int_equal(vid_open_window(&plain, NULL, "plain", 16, 16, 0), SCPE_OK);
+    assert_int_equal(vid_open_window(&gpu, NULL, "gpu", 16, 16, SIM_VID_GPU_FRAME), SCPE_OK);
+    assert_false(vid_is_gpu_frame_window(plain));
+    assert_true(vid_is_gpu_frame_window(gpu));
+    assert_int_equal(vid_close_window(plain), SCPE_OK);
+    assert_int_equal(vid_close_window(gpu), SCPE_OK);
+    free(plain);
+    free(gpu);
+}
+
+static void test_gpu_frame_starts_black(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[16 * 16];
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 16, 16, SIM_VID_GPU_FRAME), SCPE_OK);
+    read_screen(w, frame);
+    for (int i = 0; i < 16 * 16; i++)
+        assert_int_equal(frame[i], BLACK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_plot_sets_each_run_and_clears_the_rest_of_its_tile(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[16 * 16];
+    /* Positions are (row << 2) | column in a 4x3 tile at (4, 2). */
+    static const VID_PLOT_RUN runs[] = {{RED, 2}, {GREEN, 1}};
+    static const uint16_t pos[] = {(0 << 2) | 0, (1 << 2) | 2, (2 << 2) | 3};
+    plot_args a = {NULL, 4, 2, 4, 3, 2, 2, runs, pos};
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 16, 16, SIM_VID_GPU_FRAME), SCPE_OK);
+    a.w = w;
+    plot_on_loop(&a);
+    read_screen(w, frame);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            uint32_t want = BLACK;
+
+            if (x == 4 && y == 2)
+                want = RED;
+            if (x == 6 && y == 3)
+                want = RED;
+            if (x == 7 && y == 4)
+                want = GREEN;
+            assert_int_equal(frame[y * 16 + x], want);
+        }
+
+    /* A plot with no runs clears its tile and touches nothing else. */
+    plot_args other = {w, 12, 12, 2, 2, 1, 1, &(VID_PLOT_RUN){GREEN, 1}, &(uint16_t){0}};
+    plot_on_loop(&other);
+    a.nruns = 0;
+    plot_on_loop(&a);
+    read_screen(w, frame);
+    assert_int_equal(frame[2 * 16 + 4], BLACK);
+    assert_int_equal(frame[4 * 16 + 7], BLACK);
+    assert_int_equal(frame[12 * 16 + 12], GREEN);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_plot_ignores_positions_outside_its_tile(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[8 * 8];
+    /* A 2x2 tile at (1, 1) with shift 2: column 3 and row 2 are outside. */
+    static const VID_PLOT_RUN runs[] = {{RED, 3}};
+    static const uint16_t pos[] = {(0 << 2) | 3, (2 << 2) | 0, (1 << 2) | 1};
+    plot_args a = {NULL, 1, 1, 2, 2, 2, 1, runs, pos};
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 8, 8, SIM_VID_GPU_FRAME), SCPE_OK);
+    a.w = w;
+    plot_on_loop(&a);
+    read_screen(w, frame);
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            assert_int_equal(frame[y * 8 + x], (x == 2 && y == 2) ? RED : BLACK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_plot_of_a_full_tile_draws_every_point(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[32 * 32];
+    VID_PLOT_RUN runs[2] = {{RED, 512}, {GREEN, 512}};
+    uint16_t pos[1024];
+    plot_args a = {NULL, 0, 0, 32, 32, 5, 2, runs, pos};
+
+    (void)state;
+    /* Even rows red, odd rows green. */
+    for (int i = 0; i < 512; i++) {
+        int row = (i / 32) * 2, col = i % 32;
+
+        pos[i] = (uint16_t)((row << 5) | col);
+        pos[512 + i] = (uint16_t)(((row + 1) << 5) | col);
+    }
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 32, 32, SIM_VID_GPU_FRAME), SCPE_OK);
+    a.w = w;
+    plot_on_loop(&a);
+    read_screen(w, frame);
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+            assert_int_equal(frame[y * 32 + x], (y % 2) ? GREEN : RED);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_plot_on_a_plain_window_draws_into_its_frame(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[16 * 16];
+    uint32_t old = 0xff112233u;
+    static const VID_PLOT_RUN runs[] = {{RED, 2}, {GREEN, 1}};
+    static const uint16_t pos[] = {(0 << 2) | 0, (1 << 2) | 2, (2 << 2) | 3};
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "plain", 16, 16, 0), SCPE_OK);
+    vid_draw_window(w, 5, 2, 1, 1, &old);       /* inside the tile: cleared */
+    /* From any thread, since it only draws. */
+    vid_plot_window(w, 4, 2, 4, 3, BLACK, 2, 2, runs, pos);
+    assert_true(sim_video_test_read_frame(w, frame));
+    assert_int_equal(frame[2 * 16 + 4], RED);
+    assert_int_equal(frame[2 * 16 + 5], BLACK);
+    assert_int_equal(frame[3 * 16 + 6], RED);
+    assert_int_equal(frame[4 * 16 + 7], GREEN);
+    assert_int_equal(frame[0], BLACK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_frame_buffer_draws_do_not_reach_a_gpu_frame(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t white = 0xffffffffu, frame[8 * 8];
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 8, 8, SIM_VID_GPU_FRAME), SCPE_OK);
+    vid_draw_window(w, 3, 3, 1, 1, &white);
+    vid_refresh_window(w);
+    assert_true(wait_for(presented, w, 2000));
+    read_screen(w, frame);
+    for (int i = 0; i < 8 * 8; i++)
+        assert_int_equal(frame[i], BLACK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+typedef struct {
+    plot_args plot;
+    SDL_atomic_t calls;
+} plot_once;
+
+static void plot_in_callback(VID_DISPLAY *vptr, void *arg)
+{
+    plot_once *c = (plot_once *)arg;
+
+    (void)vptr;
+    if (SDL_AtomicIncRef(&c->calls) == 0)
+        plot_now(&c->plot);
+}
+
+static void test_plot_in_a_frame_callback_is_presented_unasked(void **state)
+{
+    VID_DISPLAY *w = NULL;
+    uint32_t frame[8 * 8];
+    static const VID_PLOT_RUN runs[] = {{RED, 1}};
+    static const uint16_t pos[] = {(1 << 1) | 1};
+    plot_once c = {{NULL, 2, 2, 2, 2, 1, 1, runs, pos}, {0}};
+
+    (void)state;
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 8, 8, SIM_VID_GPU_FRAME), SCPE_OK);
+    c.plot.w = w;
+    assert_int_equal(vid_set_frame_callback(w, 10, plot_in_callback, &c), SCPE_OK);
+    assert_true(wait_for(presented, w, 3000));
+    assert_int_equal(vid_set_frame_callback(w, 10, NULL, NULL), SCPE_OK);
+    read_screen(w, frame);
+    assert_int_equal(frame[3 * 8 + 3], RED);
+    assert_int_equal(frame[2 * 8 + 2], BLACK);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static void test_screenshot_captures_a_gpu_frame(void **state)
+{
+    const char *path = "zimh-unit-video-gpu-screenshot.bmp";
+    VID_DISPLAY *w = NULL;
+    static const VID_PLOT_RUN runs[] = {{RED, 1}};
+    static const uint16_t pos[] = {(1 << 2) | 2};
+    plot_args a = {NULL, 3, 4, 4, 4, 2, 1, runs, pos};
+    SDL_Surface *shot;
+    uint8_t r, g, b;
+    uint8_t *row;
+    uint32_t px = 0;
+
+    (void)state;
+    remove(path);
+    assert_int_equal(vid_open_window(&w, NULL, "gpu", 16, 16, SIM_VID_GPU_FRAME), SCPE_OK);
+    a.w = w;
+    plot_on_loop(&a);                           /* lights (5, 5) */
+    assert_int_equal(vid_screenshot(path), SCPE_OK);
+    shot = SDL_LoadBMP(path);
+    assert_non_null(shot);
+    assert_int_equal(shot->w, 16);
+    assert_int_equal(shot->h, 16);
+    row = (uint8_t *)shot->pixels + 5 * shot->pitch;
+    memcpy(&px, row + 5 * shot->format->BytesPerPixel, shot->format->BytesPerPixel);
+    SDL_GetRGB(px, shot->format, &r, &g, &b);
+    assert_int_equal(r, 255);
+    assert_int_equal(g, 0);
+    assert_int_equal(b, 0);
+    SDL_FreeSurface(shot);
+    assert_int_equal(vid_close_window(w), SCPE_OK);
+    free(w);
+}
+
+static bool target_loss_seen;
+
+static bool target_loss_reported(void *arg)
+{
+    if (vid_take_target_lost((VID_DISPLAY *)arg))
+        target_loss_seen = true;
+    return target_loss_seen;
+}
+
+static void push_render_event(Uint32 type)
+{
+    SDL_Event event;
+
+    memset(&event, 0, sizeof(event));
+    event.type = type;
+    assert_int_equal(SDL_PushEvent(&event), 1);
+}
+
+static void test_a_render_reset_tells_a_gpu_frame_it_was_lost(void **state)
+{
+    VID_DISPLAY *gpu = NULL, *plain = NULL;
+
+    (void)state;
+    assert_int_equal(vid_open_window(&gpu, NULL, "gpu", 8, 8, SIM_VID_GPU_FRAME), SCPE_OK);
+    assert_int_equal(vid_open_window(&plain, NULL, "plain", 8, 8, 0), SCPE_OK);
+    assert_false(vid_take_target_lost(gpu));
+
+    target_loss_seen = false;
+    push_render_event(SDL_RENDER_TARGETS_RESET);
+    assert_true(wait_for(target_loss_reported, gpu, 2000));
+    assert_false(vid_take_target_lost(gpu));    /* taken: reported once */
+
+    target_loss_seen = false;
+    push_render_event(SDL_RENDER_DEVICE_RESET);
+    assert_true(wait_for(target_loss_reported, gpu, 2000));
+
+    /* A window drawn from a frame buffer has nothing to lose. */
+    SDL_Delay(50);
+    assert_false(vid_take_target_lost(plain));
+    assert_int_equal(vid_close_window(gpu), SCPE_OK);
+    assert_int_equal(vid_close_window(plain), SCPE_OK);
+    free(gpu);
+    free(plain);
+}
+
 /* --- Beep (stage 4) ----------------------------------------------------- */
 
 static bool beep_idle(void *arg)
@@ -1220,6 +1523,21 @@ static int run_tests(int argc, char *argv[])
         cmocka_unit_test_teardown(test_a_callback_may_close_its_window, teardown_video_window),
         cmocka_unit_test_teardown(test_close_all_closes_every_window, teardown_video_window),
         cmocka_unit_test_teardown(test_cursor_is_made_on_the_loop, teardown_video_window),
+        cmocka_unit_test_teardown(test_gpu_frame_is_granted_when_asked_for, teardown_video_window),
+        cmocka_unit_test_teardown(test_gpu_frame_starts_black, teardown_video_window),
+        cmocka_unit_test_teardown(test_plot_sets_each_run_and_clears_the_rest_of_its_tile,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_plot_ignores_positions_outside_its_tile, teardown_video_window),
+        cmocka_unit_test_teardown(test_plot_of_a_full_tile_draws_every_point, teardown_video_window),
+        cmocka_unit_test_teardown(test_plot_on_a_plain_window_draws_into_its_frame,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_frame_buffer_draws_do_not_reach_a_gpu_frame,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_plot_in_a_frame_callback_is_presented_unasked,
+                                  teardown_video_window),
+        cmocka_unit_test_teardown(test_screenshot_captures_a_gpu_frame, teardown_video_window),
+        cmocka_unit_test_teardown(test_a_render_reset_tells_a_gpu_frame_it_was_lost,
+                                  teardown_video_window),
         cmocka_unit_test(test_beep_does_not_wait),
         cmocka_unit_test(test_beep_duration_takes_effect_on_the_next_beep),
         cmocka_unit_test(test_key_name_formats_known_and_unknown_keys),

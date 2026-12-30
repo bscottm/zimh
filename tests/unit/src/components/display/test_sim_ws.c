@@ -22,14 +22,17 @@
 #define vid_beep fake_vid_beep
 #define vid_close_window fake_vid_close_window
 #define vid_draw_window fake_vid_draw_window
+#define vid_is_gpu_frame_window fake_vid_is_gpu_frame_window
 #define vid_map_rgb fake_vid_map_rgb
 #define vid_open_window fake_vid_open_window
+#define vid_plot_window fake_vid_plot_window
 #define vid_poll_kb fake_vid_poll_kb
 #define vid_poll_mouse fake_vid_poll_mouse
 #define vid_refresh_window fake_vid_refresh_window
 #define vid_set_cursor_window fake_vid_set_cursor_window
 #define vid_set_cursor_position_window fake_vid_set_cursor_position_window
 #define vid_set_frame_callback fake_vid_set_frame_callback
+#define vid_take_target_lost fake_vid_take_target_lost
 
 #include "sim_ws.c"
 
@@ -66,6 +69,16 @@ static struct {
     int last_down, last_up;
     int hook_calls;
     int hook_result;
+    bool gpu;                           /* what vid_is_gpu_frame_window() says */
+    int plots;                          /* vid_plot_window() calls, and the latest one's arguments */
+    int32_t plot_x, plot_y, plot_w, plot_h;
+    uint32_t plot_black;
+    int plot_shift, plot_nruns, plot_npos;
+    VID_PLOT_RUN plot_runs[8];
+    uint16_t plot_pos[16];
+    bool target_lost;                   /* what vid_take_target_lost() reports, once */
+    int repaints;                       /* display_repaint() calls */
+    int repaints_before_frame;          /* repaints seen when draw_green() last ran */
 } fake;
 
 uchar_t display_last_char;
@@ -132,6 +145,51 @@ void vid_refresh_window(VID_DISPLAY *vptr)
 {
     check_window(vptr);
     fake.refreshes++;
+}
+
+bool vid_is_gpu_frame_window(VID_DISPLAY *vptr)
+{
+    check_window(vptr);
+    return fake.gpu;
+}
+
+void vid_plot_window(VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black, int pos_shift,
+                     int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos)
+{
+    int npos = 0;
+
+    check_window(vptr);
+    fake.plots++;
+    fake.plot_x = x;
+    fake.plot_y = y;
+    fake.plot_w = w;
+    fake.plot_h = h;
+    fake.plot_black = black;
+    fake.plot_shift = pos_shift;
+    fake.plot_nruns = nruns;
+    assert_true(nruns >= 0 && nruns <= 8);
+    for (int r = 0; r < nruns; r++) {
+        fake.plot_runs[r] = runs[r];
+        npos += runs[r].n;
+    }
+    assert_true(npos <= 16);
+    if (npos > 0)
+        memcpy(fake.plot_pos, pos, (size_t)npos * sizeof(*pos));
+    fake.plot_npos = npos;
+}
+
+bool vid_take_target_lost(VID_DISPLAY *vptr)
+{
+    bool lost = fake.target_lost;
+
+    check_window(vptr);
+    fake.target_lost = false;
+    return lost;
+}
+
+void display_repaint(void)
+{
+    fake.repaints++;
 }
 
 t_stat vid_set_frame_callback(VID_DISPLAY *vptr, uint32_t period_ms, VID_FRAME_CALLBACK callback, void *arg)
@@ -247,9 +305,12 @@ static int fake_hook(SIM_KEY_EVENT *kev)
 
 static DEVICE test_device;
 
+static void set_gpu_request(const char *value);
+
 static void reset_fake(void)
 {
     memset(&fake, 0, sizeof(fake));
+    set_gpu_request(NULL);
     fake.open_status = SCPE_OK;
     display_last_char = 0;
     display_lp_sw = 0;
@@ -288,6 +349,7 @@ static void draw_green(void *arg)
     static const uint32_t green = GREEN;
 
     frames_run++;
+    fake.repaints_before_frame = fake.repaints;
     assert_ptr_equal(arg, &frames_run);
     ws_draw(1, 2, 1, 1, &green);
 }
@@ -391,58 +453,104 @@ static void test_draw_paints_window_coordinates(void **state)
     assert_int_equal(fake.frame[2 * XP], BLACK);
 }
 
-static void test_plotting_is_not_offered_yet(void **state)
+/* Set or clear (NULL) the environment variable that asks for a GPU frame. */
+static void set_gpu_request(const char *value)
+{
+#if defined(_WIN32)
+    _putenv_s("ZIMH_DISPLAY_GPU", value ? value : "");
+#else
+    if (value)
+        setenv("ZIMH_DISPLAY_GPU", value, 1);
+    else
+        unsetenv("ZIMH_DISPLAY_GPU");
+#endif
+}
+
+/* Close the window and open it again, so ws_init() reads the request. */
+static void reopen_window(void)
+{
+    ws_shutdown();
+    assert_true(ws_init("VR17", XP, YP, &test_device));
+}
+
+static void test_a_gpu_frame_is_asked_for_only_when_requested(void **state)
 {
     (void)state;
 
-    /* Until the window can be drawn into on the GPU, tiles are sent as
-       pixels. */
+    assert_int_equal(fake.open_flags, 0);   /* setup opened it with no request */
+
+    set_gpu_request("1");
+    reopen_window();
+    assert_int_equal(fake.open_flags, SIM_VID_GPU_FRAME);
+
+    set_gpu_request("0");
+    reopen_window();
+    assert_int_equal(fake.open_flags, 0);
+
+    set_gpu_request("");
+    reopen_window();
+    assert_int_equal(fake.open_flags, 0);
+
+    set_gpu_request(NULL);
+    reopen_window();
+    assert_int_equal(fake.open_flags, 0);
+}
+
+static void test_plotting_is_offered_only_on_a_gpu_frame(void **state)
+{
+    (void)state;
+
+    /* The video layer gave a frame buffer: tiles are sent as pixels. */
+    fake.gpu = false;
+    assert_false(ws_can_plot());
+
+    fake.gpu = true;
+    assert_true(ws_can_plot());
+
+    ws_shutdown();
     assert_false(ws_can_plot());
 }
 
-static void test_plot_clears_the_tile_then_sets_each_run(void **state)
+static void test_plot_hands_the_tile_and_its_runs_to_the_video_layer(void **state)
 {
     (void)state;
 
-    /* A 3x2 tile at the top right, with its own old picture in it. */
-    static const uint32_t old[] = {GREEN, GREEN, GREEN, GREEN, GREEN, GREEN};
-    static const uint32_t red = 0xffff0000u;
     static const struct ws_run runs[] = {{GREEN, 2}, {0xffff0000u, 1}};
     /* Positions are (row << 2) | column. */
     static const uint16_t pos[] = {(0 << 2) | 0, (1 << 2) | 2, (0 << 2) | 1};
     struct ws_tile_plot plot = {.x = XP - 3, .y = 1, .w = 3, .h = 2, .black = BLACK, .pos_shift = 2,
                                 .nruns = 2, .runs = runs, .pos = pos};
 
-    ws_draw(XP - 3, 1, 3, 2, old);
-    fake.draws = 0;
     ws_plot(&plot);
 
-    assert_int_equal(fake.draws, 1);
-    assert_int_equal(fake.draw_x, XP - 3);
-    assert_int_equal(fake.draw_y, 1);
-    assert_int_equal(fake.draw_w, 3);
-    assert_int_equal(fake.draw_h, 2);
-    assert_int_equal(fake.frame[1 * XP + XP - 3], GREEN);
-    assert_int_equal(fake.frame[1 * XP + XP - 2], red);
-    assert_int_equal(fake.frame[1 * XP + XP - 1], BLACK);
-    assert_int_equal(fake.frame[2 * XP + XP - 3], BLACK);
-    assert_int_equal(fake.frame[2 * XP + XP - 2], BLACK);
-    assert_int_equal(fake.frame[2 * XP + XP - 1], GREEN);
+    assert_int_equal(fake.plots, 1);
+    assert_int_equal(fake.plot_x, XP - 3);
+    assert_int_equal(fake.plot_y, 1);
+    assert_int_equal(fake.plot_w, 3);
+    assert_int_equal(fake.plot_h, 2);
+    assert_int_equal(fake.plot_black, BLACK);
+    assert_int_equal(fake.plot_shift, 2);
+    assert_int_equal(fake.plot_nruns, 2);
+    assert_int_equal(fake.plot_runs[0].pixel, GREEN);
+    assert_int_equal(fake.plot_runs[0].n, 2);
+    assert_int_equal(fake.plot_runs[1].pixel, 0xffff0000u);
+    assert_int_equal(fake.plot_runs[1].n, 1);
+    assert_int_equal(fake.plot_npos, 3);
+    assert_memory_equal(fake.plot_pos, pos, sizeof(pos));
 }
 
-static void test_plot_without_runs_just_clears_the_tile(void **state)
+static void test_plot_without_runs_still_reaches_the_video_layer(void **state)
 {
     (void)state;
 
-    static const uint32_t old[] = {GREEN, GREEN};
+    /* A tile with nothing lit is cleared by a plot of no runs. */
     struct ws_tile_plot plot = {.x = 1, .y = 2, .w = 2, .h = 1, .black = BLACK, .pos_shift = 1,
                                 .nruns = 0, .runs = NULL, .pos = NULL};
 
-    ws_draw(1, 2, 2, 1, old);
-    assert_int_equal(fake.frame[2 * XP + 1], GREEN);
     ws_plot(&plot);
-    assert_int_equal(fake.frame[2 * XP + 1], BLACK);
-    assert_int_equal(fake.frame[2 * XP + 2], BLACK);
+    assert_int_equal(fake.plots, 1);
+    assert_int_equal(fake.plot_nruns, 0);
+    assert_int_equal(fake.plot_npos, 0);
 }
 
 static void test_plot_without_a_window_is_ignored(void **state)
@@ -452,9 +560,31 @@ static void test_plot_without_a_window_is_ignored(void **state)
     struct ws_tile_plot plot = {.x = 0, .y = 0, .w = 1, .h = 1, .black = BLACK, .pos_shift = 0};
 
     ws_shutdown();
-    fake.draws = 0;
     ws_plot(&plot);
-    assert_int_equal(fake.draws, 0);
+    assert_int_equal(fake.plots, 0);
+}
+
+static void test_a_lost_target_repaints_before_the_frame_runs(void **state)
+{
+    (void)state;
+
+    frames_run = 0;
+    assert_true(ws_set_frame_callback(10, draw_green, &frames_run));
+
+    fake.frame_cb(fake.window, fake.frame_arg);
+    assert_int_equal(frames_run, 1);
+    assert_int_equal(fake.repaints, 0);
+
+    /* The video layer reports a lost target once; display.c is told to
+       repaint every tile before it draws this frame. */
+    fake.target_lost = true;
+    fake.frame_cb(fake.window, fake.frame_arg);
+    assert_int_equal(frames_run, 2);
+    assert_int_equal(fake.repaints, 1);
+    assert_int_equal(fake.repaints_before_frame, 1);
+
+    fake.frame_cb(fake.window, fake.frame_arg);
+    assert_int_equal(fake.repaints, 1);
 }
 
 static void test_frame_callback_runs_the_display_function(void **state)
@@ -796,10 +926,12 @@ int main(void)
         OPEN_TEST(test_reopen_takes_the_new_size),
         OPEN_TEST(test_color_takes_high_byte_of_each_component),
         OPEN_TEST(test_draw_paints_window_coordinates),
-        OPEN_TEST(test_plotting_is_not_offered_yet),
-        OPEN_TEST(test_plot_clears_the_tile_then_sets_each_run),
-        OPEN_TEST(test_plot_without_runs_just_clears_the_tile),
+        OPEN_TEST(test_a_gpu_frame_is_asked_for_only_when_requested),
+        OPEN_TEST(test_plotting_is_offered_only_on_a_gpu_frame),
+        OPEN_TEST(test_plot_hands_the_tile_and_its_runs_to_the_video_layer),
+        OPEN_TEST(test_plot_without_runs_still_reaches_the_video_layer),
         OPEN_TEST(test_plot_without_a_window_is_ignored),
+        OPEN_TEST(test_a_lost_target_repaints_before_the_frame_runs),
         OPEN_TEST(test_frame_callback_runs_the_display_function),
         OPEN_TEST(test_frame_callback_failure_is_reported),
         OPEN_TEST(test_shutdown_forgets_the_frame_function),

@@ -550,6 +550,13 @@ unsigned vid_presents;                                  /* paced presents, for t
 VID_FRAME_CALLBACK vid_frame_cb;                        /* step-clock callback, or NULL */
 void *vid_frame_arg;
 vid_clock_t vid_frame_clock;                            /* vid_frame_cb's step clock */
+/* A GPU frame (SIM_VID_GPU_FRAME): vid_texture is a render target, drawn
+   with vid_plot_window() and never uploaded to. */
+bool vid_gpu_frame;                                     /* set once, as the window opens */
+bool vid_gpu_dirty;                                     /* SDL thread: plotted since the last present */
+SDL_atomic_t vid_target_lost;                           /* the target's contents were lost */
+SDL_Point *vid_points;                                  /* SDL thread: scratch for one run's points */
+size_t vid_points_cap;
 };
 
 static VID_DISPLAY vid_first;
@@ -864,8 +871,13 @@ vptr->vid_blend = VID_BLEND_NONE;
 vptr->vid_frame_cb = NULL;
 vptr->vid_frame_arg = NULL;
 vptr->vid_presents = 0;
+vptr->vid_gpu_frame = false;
+vptr->vid_gpu_dirty = false;
+vptr->vid_points = NULL;
+vptr->vid_points_cap = 0;
 
 SDL_AtomicSet (&vptr->vid_redraw_pending, 0);
+SDL_AtomicSet (&vptr->vid_target_lost, 0);
 
 if (!vid_is_active ()) {
     vid_key_events.head = 0;
@@ -1061,6 +1073,114 @@ SDL_UnlockMutex (vptr->vid_draw_mutex);
 void vid_draw (int32_t x, int32_t y, int32_t w, int32_t h, uint32_t *buf)
 {
 vid_draw_window (&vid_first, x, y, w, h, buf);
+}
+
+bool vid_is_gpu_frame_window (VID_DISPLAY *vptr)
+{
+return (vptr != NULL) && vptr->vid_gpu_frame;
+}
+
+bool vid_take_target_lost (VID_DISPLAY *vptr)
+{
+return (vptr != NULL) && (SDL_AtomicSet (&vptr->vid_target_lost, 0) != 0);
+}
+
+/* The vid_plot_window() of a window whose frame is a buffer: build the
+   tile's pixels, black with each run's points set, and draw them.  A
+   position outside the tile is skipped, but still uses up its place in
+   pos. */
+static void vid_plot_into_frame (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black,
+                                 int pos_shift, int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos)
+{
+size_t npixels = (size_t)w * (size_t)h;
+uint32_t *pixels = (uint32_t *)malloc (npixels * sizeof (*pixels));
+uint32_t col_mask = (1u << pos_shift) - 1;
+size_t i, at = 0;
+int32_t r, k;
+
+if (pixels == NULL)
+    return;
+for (i = 0; i < npixels; i++)
+    pixels[i] = black;
+for (r = 0; r < nruns; r++) {
+    for (k = 0; k < runs[r].n; k++, at++) {
+        int32_t col = (int32_t)(pos[at] & col_mask);
+        int32_t row = (int32_t)(pos[at] >> pos_shift);
+
+        if ((col < w) && (row < h))
+            pixels[(size_t)row * (size_t)w + (size_t)col] = runs[r].pixel;
+        }
+    }
+vid_draw_window (vptr, x, y, w, h, pixels);
+free (pixels);
+}
+
+/* The vid_plot_window() of a GPU frame window, on the SDL thread: fill
+   the tile in the target with black, then draw each run's points in one
+   call.  Inside the frame callback the target is already selected and
+   the renderer batches these; elsewhere on the SDL thread it is selected
+   for the call. */
+static void vid_plot_into_target (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black,
+                                  int pos_shift, int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos)
+{
+SDL_Renderer *r = vptr->vid_renderer;
+SDL_Rect tile = {x, y, w, h};
+uint32_t col_mask = (1u << pos_shift) - 1;
+bool switched = (SDL_GetRenderTarget (r) != vptr->vid_texture);
+size_t at = 0;
+int32_t i, k;
+
+if (switched)
+    SDL_SetRenderTarget (r, vptr->vid_texture);
+SDL_SetRenderDrawColor (r, (black >> 16) & 0xff, (black >> 8) & 0xff, black & 0xff, (black >> 24) & 0xff);
+SDL_RenderFillRect (r, &tile);
+for (i = 0; i < nruns; i++) {
+    size_t n = (runs[i].n > 0) ? (size_t)runs[i].n : 0;
+    size_t used = 0;
+    uint32_t pixel = runs[i].pixel;
+
+    if (n > vptr->vid_points_cap) {
+        SDL_Point *grown = (SDL_Point *)realloc (vptr->vid_points, n * sizeof (*grown));
+
+        if (grown == NULL) {                            /* lose this run, not the frame */
+            at += n;
+            continue;
+            }
+        vptr->vid_points = grown;
+        vptr->vid_points_cap = n;
+        }
+    for (k = 0; (size_t)k < n; k++, at++) {
+        int32_t col = (int32_t)(pos[at] & col_mask);
+        int32_t row = (int32_t)(pos[at] >> pos_shift);
+
+        if ((col < w) && (row < h)) {
+            vptr->vid_points[used].x = x + col;
+            vptr->vid_points[used].y = y + row;
+            used++;
+            }
+        }
+    if (used > 0) {
+        SDL_SetRenderDrawColor (r, (pixel >> 16) & 0xff, (pixel >> 8) & 0xff, pixel & 0xff, (pixel >> 24) & 0xff);
+        SDL_RenderDrawPoints (r, vptr->vid_points, (int)used);
+        }
+    }
+if (switched)
+    SDL_SetRenderTarget (r, NULL);
+vptr->vid_gpu_dirty = true;
+}
+
+void vid_plot_window (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black,
+                      int pos_shift, int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos)
+{
+if ((w <= 0) || (h <= 0) || (pos_shift < 0) || (pos_shift > 15) || (nruns < 0) ||
+    ((nruns > 0) && ((runs == NULL) || (pos == NULL))))
+    return;
+if (vptr->vid_gpu_frame) {
+    if ((vptr->vid_renderer != NULL) && (vptr->vid_texture != NULL))   /* not closed */
+        vid_plot_into_target (vptr, x, y, w, h, black, pos_shift, nruns, runs, pos);
+    return;
+    }
+vid_plot_into_frame (vptr, x, y, w, h, black, pos_shift, nruns, runs, pos);
 }
 
 /* A cursor for the SDL thread to make.  SDL_CreateCursor() is a video
@@ -1924,7 +2044,9 @@ static void vid_stretch (VID_DISPLAY *vptr, SDL_Rect *r)
 static void vid_upload (VID_DISPLAY *vptr)
 {
 SDL_LockMutex (vptr->vid_draw_mutex);
-if (!vid_rect_is_empty (vptr->vid_dirty)) {
+if (vptr->vid_gpu_frame)                                /* the frame is the texture: nothing to upload */
+    memset (&vptr->vid_dirty, 0, sizeof (vptr->vid_dirty));
+else if (!vid_rect_is_empty (vptr->vid_dirty)) {
     vid_rect_t d = vptr->vid_dirty;
     SDL_Rect r = {d.x, d.y, d.w, d.h};
     const uint32_t *src = vptr->vid_pixels + (size_t)d.y * vptr->vid_width + d.x;
@@ -1936,13 +2058,14 @@ if (!vid_rect_is_empty (vptr->vid_dirty)) {
 SDL_UnlockMutex (vptr->vid_draw_mutex);
 }
 
-/* True if vptr has drawn pixels not yet uploaded. */
+/* True if vptr has drawn pixels not yet uploaded, or a GPU frame plotted
+   since it was last presented.  SDL thread. */
 static bool vid_has_dirty (VID_DISPLAY *vptr)
 {
 bool dirty;
 
 SDL_LockMutex (vptr->vid_draw_mutex);
-dirty = !vid_rect_is_empty (vptr->vid_dirty);
+dirty = !vid_rect_is_empty (vptr->vid_dirty) || vptr->vid_gpu_dirty;
 SDL_UnlockMutex (vptr->vid_draw_mutex);
 return dirty;
 }
@@ -1969,6 +2092,7 @@ if (SDL_RenderClear (vptr->vid_renderer))
 if (SDL_RenderCopy (vptr->vid_renderer, vptr->vid_texture, NULL, &vid_dst))
     sim_printf ("%s: Video Update Event: SDL_RenderCopy error: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
 SDL_RenderPresent (vptr->vid_renderer);
+vptr->vid_gpu_dirty = false;
 }
 
 /* Present a refreshed window and hold its next present for one frame
@@ -2027,6 +2151,9 @@ if (vptr->vid_cursor) {
 if (vptr->vid_texture != NULL)
     SDL_DestroyTexture(vptr->vid_texture);
 vptr->vid_texture = NULL;
+free (vptr->vid_points);
+vptr->vid_points = NULL;
+vptr->vid_points_cap = 0;
 if (vptr->vid_renderer != NULL)
     SDL_DestroyRenderer(vptr->vid_renderer);
 vptr->vid_renderer = NULL;
@@ -2072,10 +2199,18 @@ SDL_SetRenderDrawColor (vptr->vid_renderer, 0, 0, 0, 255);
 SDL_RenderClear (vptr->vid_renderer);
 SDL_RenderPresent (vptr->vid_renderer);
 
-vptr->vid_texture = SDL_CreateTexture (vptr->vid_renderer,
-                                 SDL_PIXELFORMAT_ARGB8888,
-                                 SDL_TEXTUREACCESS_STREAMING,
-                                 vptr->vid_width, vptr->vid_height);
+/* A GPU frame is a render target, if the renderer has them and can make
+   one this size; otherwise the frame is uploaded as it always was. */
+if ((vptr->vid_flags & SIM_VID_GPU_FRAME) && SDL_RenderTargetSupported (vptr->vid_renderer))
+    vptr->vid_texture = SDL_CreateTexture (vptr->vid_renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_TARGET,
+                                           vptr->vid_width, vptr->vid_height);
+vptr->vid_gpu_frame = (vptr->vid_texture != NULL);
+if (!vptr->vid_gpu_frame)
+    vptr->vid_texture = SDL_CreateTexture (vptr->vid_renderer,
+                                     SDL_PIXELFORMAT_ARGB8888,
+                                     SDL_TEXTUREACCESS_STREAMING,
+                                     vptr->vid_width, vptr->vid_height);
 if (!vptr->vid_texture) {
     sim_printf ("%s: Error configuring Video environment: %s\n", vid_dname(vptr->vid_dev), SDL_GetError());
     vid_free_window (vptr);
@@ -2083,6 +2218,12 @@ if (!vptr->vid_texture) {
     }
 /* Blending happens in the frame buffer; the texture is copied as is. */
 SDL_SetTextureBlendMode (vptr->vid_texture, SDL_BLENDMODE_NONE);
+if (vptr->vid_gpu_frame) {                              /* a target starts undefined */
+    SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_texture);
+    SDL_SetRenderDrawColor (vptr->vid_renderer, 0, 0, 0, 255);
+    SDL_RenderClear (vptr->vid_renderer);
+    SDL_SetRenderTarget (vptr->vid_renderer, NULL);
+    }
 
 /* The frame starts black, all of it to be uploaded on the first present. */
 vptr->vid_pixels = (uint32_t *)malloc ((size_t)vptr->vid_width * vptr->vid_height * sizeof (*vptr->vid_pixels));
@@ -2492,6 +2633,19 @@ entry->notify (vptr, event);
 return true;
 }
 
+/* The renderer says its render targets were reset (a Direct3D device
+   reset, say) and have lost their contents: tell each GPU frame window,
+   which cannot get its picture back without being plotted again. */
+static void vid_note_target_loss (void)
+{
+VID_DISPLAY *vptr;
+
+for (vptr = &vid_first; vptr != NULL; vptr = vptr->next) {
+    if (vptr->vid_ready && vptr->vid_gpu_frame)
+        SDL_AtomicSet (&vptr->vid_target_lost, 1);
+    }
+}
+
 static void vid_on_window_event (SDL_Event *event)
 {
 VID_DISPLAY *vptr = vid_get_event_window (event, event->window.windowID);
@@ -2558,6 +2712,11 @@ switch (event->type) {
         vid_on_window_event (event);
         break;
 
+    case SDL_RENDER_TARGETS_RESET:
+    case SDL_RENDER_DEVICE_RESET:
+        vid_note_target_loss ();
+        break;
+
     case SDL_QUIT:
         sim_debug (SIM_VID_DBG_VIDEO|SIM_VID_DBG_KEY|SIM_VID_DBG_MOUSE|SIM_VID_DBG_CURSOR, vid_first.vid_dev, "vid_main() - QUIT Event - %s\n", vid_quit_callback ? "Signaled" : "Ignored");
         if (vid_quit_callback)
@@ -2579,9 +2738,17 @@ static int vid_beep_service (void);
    callback draws is presented without a refresh. */
 static void vid_run_frame_callback (VID_DISPLAY *vptr, uint32_t now)
 {
+bool gpu = vptr->vid_gpu_frame;
+
 if (!vid_clock_tick (&vptr->vid_frame_clock, now))
     return;
+/* A GPU frame's plots all go to its target; switching to it once, here,
+   lets the renderer batch a whole frame of them. */
+if (gpu)
+    SDL_SetRenderTarget (vptr->vid_renderer, vptr->vid_texture);
 vptr->vid_frame_cb (vptr, vptr->vid_frame_arg);
+if (gpu && vptr->vid_ready)                             /* not closed by its callback */
+    SDL_SetRenderTarget (vptr->vid_renderer, NULL);
 if (vptr->vid_ready && vid_has_dirty (vptr))
     SDL_AtomicSet (&vptr->vid_redraw_pending, 1);
 }
@@ -2807,6 +2974,29 @@ static bool vid_copy_frame (VID_DISPLAY *vptr, void *pixels, int pitch);
 bool sim_video_test_read_frame (VID_DISPLAY *vptr, uint32_t *pixels)
 {
 return vid_copy_frame (vptr, pixels, vptr->vid_width * (int)sizeof (*pixels));
+}
+
+typedef struct {
+    VID_DISPLAY *vptr;
+    uint32_t *pixels;
+    bool ok;
+} vid_screen_args_t;
+
+/* The body of sim_video_test_read_screen(), on the SDL thread. */
+static void vid_read_screen_now (void *arg)
+{
+vid_screen_args_t *a = (vid_screen_args_t *)arg;
+
+a->ok = vid_copy_frame (a->vptr, a->pixels, a->vptr->vid_width * (int)sizeof (*a->pixels));
+}
+
+bool sim_video_test_read_screen (VID_DISPLAY *vptr, uint32_t *pixels)
+{
+vid_screen_args_t a = {vptr, pixels, false};
+
+if (sim_video_test_call (vid_read_screen_now, &a) != SCPE_OK)  /* no SDL thread: read here */
+    vid_read_screen_now (&a);
+return a.ok;
 }
 
 typedef struct {
@@ -3149,6 +3339,15 @@ static bool vid_copy_frame (VID_DISPLAY *vptr, void *pixels, int pitch)
     bool ok = false;
     int y;
 
+    if (vptr->vid_gpu_frame) {                          /* the target is the frame: SDL thread */
+        SDL_Renderer *r = vptr->vid_renderer;
+
+        if ((r == NULL) || (SDL_SetRenderTarget (r, vptr->vid_texture) != 0))
+            return false;
+        ok = SDL_RenderReadPixels (r, NULL, SDL_PIXELFORMAT_ARGB8888, pixels, pitch) == 0;
+        SDL_SetRenderTarget (r, NULL);
+        return ok;
+        }
     if (vptr->vid_draw_mutex == NULL)
         return false;
     SDL_LockMutex (vptr->vid_draw_mutex);
@@ -3871,6 +4070,43 @@ void vid_refresh_window (VID_DISPLAY *vptr)
 (void) vptr;
 
 return;
+}
+
+bool vid_is_gpu_frame_window (VID_DISPLAY *vptr)
+{
+/* Generic video API signature.
+   This implementation does not use every parameter. */
+(void) vptr;
+
+return false;
+}
+
+void vid_plot_window (VID_DISPLAY *vptr, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t black,
+                      int pos_shift, int32_t nruns, const VID_PLOT_RUN *runs, const uint16_t *pos)
+{
+/* Generic video API signature.
+   This implementation does not use every parameter. */
+(void) vptr;
+(void) x;
+(void) y;
+(void) w;
+(void) h;
+(void) black;
+(void) pos_shift;
+(void) nruns;
+(void) runs;
+(void) pos;
+
+return;
+}
+
+bool vid_take_target_lost (VID_DISPLAY *vptr)
+{
+/* Generic video API signature.
+   This implementation does not use every parameter. */
+(void) vptr;
+
+return false;
 }
 
 t_stat vid_set_cursor_window (VID_DISPLAY *vptr, bool visible, uint32_t width, uint32_t height, uint8_t *data, uint8_t *mask, uint32_t hot_x, uint32_t hot_y)
