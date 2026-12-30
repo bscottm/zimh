@@ -302,11 +302,16 @@ What this says:
       dummy driver's software renderer.
       **Off by default:** `sim_ws.c` asks for it only when
       `ZIMH_DISPLAY_GPU` is set to something other than empty or `0`.
-- [ ] Check the GPU frame on real renderers (Direct3D 9 and 11 here;
-      Metal and OpenGL elsewhere): that points land on the same pixels as
-      the CPU path (SDL's point rasterization differs by renderer), that
-      screenshots match, that a device reset recovers, and measure the
-      SDL thread again. Then decide the default.
+- [x] Check the GPU frame on real renderers here (Direct3D 9 and 11):
+      PDP-1 screenshots match the CPU path by eye; the Imlac looks right
+      on both with only the minor flicker expected of the hardware.
+      Whole-process CPU shows no win, and none was the goal: the mode is
+      groundwork for GPU line drawing that replaces Bresenham in
+      `display.c`, not a CPU optimization. Off by default until that
+      work uses it.
+- [ ] Still unchecked: Metal and OpenGL, a pixel-exact comparison of
+      point rasterization across renderers, and recovery from a real
+      device reset.
 - [ ] Choose the density threshold from the measurements.
 - [ ] Write the segment ring buffer and its tests.
 - [ ] Prototype the GPU renderer for the Imlac (P31, one component) and
