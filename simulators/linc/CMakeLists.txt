@@ -27,4 +27,4 @@ add_simulator(linc
 # LINC uses both FEATURE_DISPLAY (SDL) and USES_AIO (threads), which causes
 # resource conflicts when run in the full test suite, even with RUN_SERIAL.
 # Test passes consistently when run individually. See TIMEOUT_INVESTIGATION.md.
-set_tests_properties(zimh-linc PROPERTIES DISABLED TRUE)
+## set_tests_properties(zimh-linc PROPERTIES DISABLED TRUE)
