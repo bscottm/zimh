@@ -70,6 +70,40 @@ bool ws_set_frame_callback(int period_ms, ws_frame_fn fn, void *arg);
  */
 void ws_draw(int x, int y, int w, int h, const uint32_t *pixels);
 
+/* n consecutive entries of a ws_tile_plot's pos[], all in one pixel value. */
+struct ws_run {
+    uint32_t pixel;
+    int n;
+};
+
+/*
+ * One tile to repaint by plotting its lit points instead of sending all
+ * of its pixels: clear the w by h tile at (x, y) (window coordinates,
+ * 0,0 the TOP left) to black, then set each point to its run's pixel.
+ * A point is a tile-local position, (row << pos_shift) | column, always
+ * inside the w by h tile. The runs' counts add up to the length of pos;
+ * nruns may be 0, which just clears the tile. Both arrays are valid only
+ * during the call.
+ */
+struct ws_tile_plot {
+    int x, y, w, h;
+    uint32_t black;
+    int pos_shift;
+    int nruns;
+    const struct ws_run *runs;
+    const uint16_t *pos;
+};
+
+/*
+ * True if the backend can plot tiles with ws_plot(), which it should
+ * only say if that is cheaper than ws_draw(). display.c asks once, after
+ * ws_init(), and uses one call or the other for the life of the window.
+ */
+bool ws_can_plot(void);
+
+/* From the frame callback only, like ws_draw(): repaint one tile. */
+void ws_plot(const struct ws_tile_plot *tp);
+
 /* Collect mouse and keyboard input, first sleeping maxus microseconds
    if that is a millisecond or more. */
 void ws_poll(int maxus);

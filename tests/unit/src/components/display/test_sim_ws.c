@@ -391,6 +391,72 @@ static void test_draw_paints_window_coordinates(void **state)
     assert_int_equal(fake.frame[2 * XP], BLACK);
 }
 
+static void test_plotting_is_not_offered_yet(void **state)
+{
+    (void)state;
+
+    /* Until the window can be drawn into on the GPU, tiles are sent as
+       pixels. */
+    assert_false(ws_can_plot());
+}
+
+static void test_plot_clears_the_tile_then_sets_each_run(void **state)
+{
+    (void)state;
+
+    /* A 3x2 tile at the top right, with its own old picture in it. */
+    static const uint32_t old[] = {GREEN, GREEN, GREEN, GREEN, GREEN, GREEN};
+    static const uint32_t red = 0xffff0000u;
+    static const struct ws_run runs[] = {{GREEN, 2}, {0xffff0000u, 1}};
+    /* Positions are (row << 2) | column. */
+    static const uint16_t pos[] = {(0 << 2) | 0, (1 << 2) | 2, (0 << 2) | 1};
+    struct ws_tile_plot plot = {.x = XP - 3, .y = 1, .w = 3, .h = 2, .black = BLACK, .pos_shift = 2,
+                                .nruns = 2, .runs = runs, .pos = pos};
+
+    ws_draw(XP - 3, 1, 3, 2, old);
+    fake.draws = 0;
+    ws_plot(&plot);
+
+    assert_int_equal(fake.draws, 1);
+    assert_int_equal(fake.draw_x, XP - 3);
+    assert_int_equal(fake.draw_y, 1);
+    assert_int_equal(fake.draw_w, 3);
+    assert_int_equal(fake.draw_h, 2);
+    assert_int_equal(fake.frame[1 * XP + XP - 3], GREEN);
+    assert_int_equal(fake.frame[1 * XP + XP - 2], red);
+    assert_int_equal(fake.frame[1 * XP + XP - 1], BLACK);
+    assert_int_equal(fake.frame[2 * XP + XP - 3], BLACK);
+    assert_int_equal(fake.frame[2 * XP + XP - 2], BLACK);
+    assert_int_equal(fake.frame[2 * XP + XP - 1], GREEN);
+}
+
+static void test_plot_without_runs_just_clears_the_tile(void **state)
+{
+    (void)state;
+
+    static const uint32_t old[] = {GREEN, GREEN};
+    struct ws_tile_plot plot = {.x = 1, .y = 2, .w = 2, .h = 1, .black = BLACK, .pos_shift = 1,
+                                .nruns = 0, .runs = NULL, .pos = NULL};
+
+    ws_draw(1, 2, 2, 1, old);
+    assert_int_equal(fake.frame[2 * XP + 1], GREEN);
+    ws_plot(&plot);
+    assert_int_equal(fake.frame[2 * XP + 1], BLACK);
+    assert_int_equal(fake.frame[2 * XP + 2], BLACK);
+}
+
+static void test_plot_without_a_window_is_ignored(void **state)
+{
+    (void)state;
+
+    struct ws_tile_plot plot = {.x = 0, .y = 0, .w = 1, .h = 1, .black = BLACK, .pos_shift = 0};
+
+    ws_shutdown();
+    fake.draws = 0;
+    ws_plot(&plot);
+    assert_int_equal(fake.draws, 0);
+}
+
 static void test_frame_callback_runs_the_display_function(void **state)
 {
     (void)state;
@@ -730,6 +796,10 @@ int main(void)
         OPEN_TEST(test_reopen_takes_the_new_size),
         OPEN_TEST(test_color_takes_high_byte_of_each_component),
         OPEN_TEST(test_draw_paints_window_coordinates),
+        OPEN_TEST(test_plotting_is_not_offered_yet),
+        OPEN_TEST(test_plot_clears_the_tile_then_sets_each_run),
+        OPEN_TEST(test_plot_without_runs_just_clears_the_tile),
+        OPEN_TEST(test_plot_without_a_window_is_ignored),
         OPEN_TEST(test_frame_callback_runs_the_display_function),
         OPEN_TEST(test_frame_callback_failure_is_reported),
         OPEN_TEST(test_shutdown_forgets_the_frame_function),

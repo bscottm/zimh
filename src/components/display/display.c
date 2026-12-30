@@ -431,6 +431,7 @@ struct tile_points {
 
 /* display_frame() only. */
 static struct tile_points *tile_pts;    /* per tile, see struct tile_points */
+static bool use_plot;                   /* send tiles with ws_plot(), not ws_draw() */
 static int xtiles, ytiles;
 static int *active;                     /* tiles with lit pixels, dense */
 static int nactive;
@@ -665,10 +666,89 @@ tile_paint(int tile, uint32_t now)
 }
 
 /*
+ * Scratch for tile_bucket(). A color key names one colors[][][] entry:
+ * ((beam color * NLEVELS) + level) * NTTL + shade. key_count[] is all
+ * zero between calls, so a tile pays only for the keys it uses.
+ */
+#define NKEYS (2 * NLEVELS * NTTL)
+#define TILE_POINTS (TILE_SIZE * TILE_SIZE)
+_Static_assert(NKEYS <= UINT16_MAX, "color keys must fit in 16 bits");
+_Static_assert(TILE_POINTS <= UINT16_MAX, "tile counts must fit in 16 bits");
+
+static uint16_t key_count[NKEYS];
+static uint16_t point_key[TILE_POINTS];     /* the key of each listed point */
+static uint16_t run_key[TILE_POINTS];       /* the key of each run */
+static struct ws_run plot_runs[TILE_POINTS];
+static uint16_t plot_pos[TILE_POINTS];
+
+/*
+ * Group a tile's listed points by color with a counting sort. Fills
+ * plot_runs[] with one run per distinct color, in the order each color
+ * is first met in the list, and plot_pos[] with the points' positions,
+ * run after run and in list order within a run, so a backend can set one
+ * color per run instead of one per point. Returns the number of runs.
+ * The list must have been aged to step now: a point's color is its
+ * age's shade. Three passes over the points and one over the runs, and
+ * never over the dark pixels or the unused colors.
+ */
+static int
+tile_bucket(int tile, uint32_t now)
+{
+    const struct tile_points *tp = &tile_pts[tile];
+    int nruns = 0, start = 0;
+    int i;
+
+    for (i = 0; i < tp->n; i++) {
+        uint32_t s = tp->stamp[i];
+        int color = STAMP_COLOR(s);
+        int level = STAMP_LEVEL(s);
+        int shade = AGE_SHADE(step_age(now, STAMP_STEP(s)));
+        int key = (color * NLEVELS + level) * NTTL + shade;
+
+        point_key[i] = (uint16_t)key;
+        if (key_count[key]++ == 0) {
+            run_key[nruns] = (uint16_t)key;
+            plot_runs[nruns++].pixel = colors[color][level][shade];
+        }
+    }
+    for (i = 0; i < nruns; i++) {
+        plot_runs[i].n = key_count[run_key[i]];
+        key_count[run_key[i]] = (uint16_t)start;    /* now its next slot */
+        start += plot_runs[i].n;
+    }
+    for (i = 0; i < tp->n; i++)
+        plot_pos[key_count[point_key[i]]++] = tp->pos[i];
+    for (i = 0; i < nruns; i++)
+        key_count[run_key[i]] = 0;
+    return nruns;
+}
+
+/*
+ * Plot a tile as step now sees it: the point plotter sink of the point
+ * list, for a backend that can set a color's points in one call and
+ * clear a tile without being sent its pixels (see ws_can_plot()). Its
+ * picture is the one tile_paint() makes.
+ */
+static void
+tile_plot(int tile, uint32_t now)
+{
+    struct ws_tile_plot plot;
+
+    tile_rect(tile, &plot.x, &plot.y, &plot.w, &plot.h);
+    plot.black = colors[0][0][0];
+    plot.pos_shift = TILE_SHIFT;
+    plot.nruns = tile_bucket(tile, now);
+    plot.runs = plot_runs;
+    plot.pos = plot_pos;
+    ws_plot(&plot);
+}
+
+/*
  * Redraw one tile for step now. If the simulator thread has changed the
  * tile since it was last drawn, rescan its stamps for points first;
- * otherwise age the points already listed. Returns true if any point of
- * the tile is still lit.
+ * otherwise age the points already listed. Then send the tile to the
+ * backend, by plotting its points if the backend can, else as pixels.
+ * Returns true if any point of the tile is still lit.
  */
 static bool
 draw_tile(int tile, uint32_t now, bool rescan)
@@ -676,7 +756,10 @@ draw_tile(int tile, uint32_t now, bool rescan)
     if (rescan)
         tile_collect(tile);
     tile_age(tile, now);
-    tile_paint(tile, now);
+    if (use_plot)
+        tile_plot(tile, now);
+    else
+        tile_paint(tile, now);
     return tile_pts[tile].n > 0;
 }
 
@@ -1329,6 +1412,7 @@ display_init(enum display_type type, int sf, struct DEVICE *dptr)
 
     if (!ws_init(dp->name, xpixels, ypixels, dptr))
         goto failed;
+    use_plot = ws_can_plot();
 
     phosphor_init(dp->color0->phosphors, dp->color0->nphosphors, 0);
 

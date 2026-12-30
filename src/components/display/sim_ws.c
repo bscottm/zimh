@@ -472,6 +472,53 @@ ws_draw(int x, int y, int w, int h, const uint32_t *pixels)
         vid_draw_window (window, x, y, w, h, (uint32_t *)pixels);
 }
 
+/*
+ * Not yet: plotting only pays when the window is drawn into on the GPU,
+ * where a tile's points go straight to a render target and the frame
+ * buffer and its texture upload are skipped. sim_video has no such mode
+ * yet (see projects/GPU_VECTORS.md), so display.c keeps sending pixels.
+ */
+bool
+ws_can_plot(void)
+{
+    return false;
+}
+
+/*
+ * Repaint one tile from its runs of points: build the tile's pixels,
+ * black with each run's points set, and draw them as ws_draw() would.
+ * This is correct on any window, so a caller that plots without asking
+ * ws_can_plot() still gets the right picture; it just does not get the
+ * saving. Does nothing if the window is not open or the tile's pixels
+ * cannot be allocated.
+ */
+void
+ws_plot(const struct ws_tile_plot *tp)
+{
+    size_t npixels = (size_t)tp->w * (size_t)tp->h;
+    uint32_t *pixels;
+    size_t i;
+    int r, k, at = 0;
+
+    if (!window)
+        return;
+    pixels = (uint32_t *)malloc (npixels * sizeof(*pixels));
+    if (!pixels)
+        return;
+    for (i = 0; i < npixels; i++)
+        pixels[i] = tp->black;
+    for (r = 0; r < tp->nruns; r++) {
+        for (k = 0; k < tp->runs[r].n; k++, at++) {
+            int col = tp->pos[at] & ((1 << tp->pos_shift) - 1);
+            int row = tp->pos[at] >> tp->pos_shift;
+
+            pixels[(size_t)row * (size_t)tp->w + (size_t)col] = tp->runs[r].pixel;
+            }
+        }
+    vid_draw_window (window, tp->x, tp->y, tp->w, tp->h, pixels);
+    free (pixels);
+}
+
 uint32_t
 ws_color_rgb(int r, int g, int b)
 {

@@ -43,13 +43,18 @@ enum fake_call_kind {
     CALL_SHUTDOWN,
     CALL_FRAME_FN,
     CALL_DRAW,
+    CALL_PLOT,
     CALL_POLL,
     CALL_BEEP,
 };
 
 typedef struct {
     enum fake_call_kind kind;
-    int x, y, w, h; /* CALL_DRAW */
+    int x, y, w, h; /* CALL_DRAW, CALL_PLOT */
+    uint32_t black; /* CALL_PLOT */
+    int shift;      /* CALL_PLOT: tile-local position shift */
+    int nruns;      /* CALL_PLOT */
+    int npoints;    /* CALL_PLOT: points in all runs */
     int poll_maxus; /* CALL_POLL */
     int period_ms;  /* CALL_FRAME_FN */
     bool fn_set;    /* CALL_FRAME_FN */
@@ -63,6 +68,7 @@ typedef struct {
 
 #define MAX_CALLS 8192
 #define MAX_COLORS 1024
+#define MAX_RUNS (TILE_SIZE * TILE_SIZE) /* a point per run at worst */
 #define FAKE_PIXEL 0xff000000u
 #define NEVER_DRAWN 0x00badbadu
 
@@ -83,6 +89,10 @@ static struct {
     unsigned long elapsed_value;
     unsigned long switches1, switches2;
     int set_switches_count;
+    bool can_plot;                  /* what ws_can_plot() reports */
+    struct ws_run last_runs[MAX_RUNS];  /* the latest ws_plot(), copied */
+    uint16_t last_pos[MAX_RUNS];
+    int last_nruns, last_npoints;
 } fake;
 
 int ws_lp_x = -1;
@@ -169,6 +179,50 @@ void ws_draw(int x, int y, int w, int h, const uint32_t *pixels)
     assert_true(x + w <= fake.init_x && y + h <= fake.init_y);
     for (int row = 0; row < h; row++)
         memcpy(&fake.frame[(size_t)(y + row) * fake.init_x + x], &pixels[row * w], w * sizeof(*pixels));
+}
+
+bool ws_can_plot(void)
+{
+    return fake.can_plot;
+}
+
+/* Record a tile plot and paint it into the frame as a plotting backend
+   would: the tile black, then each run's points in the run's pixel. */
+void ws_plot(const struct ws_tile_plot *tp)
+{
+    fake_call *call = record_call(CALL_PLOT);
+    int at = 0;
+
+    call->x = tp->x;
+    call->y = tp->y;
+    call->w = tp->w;
+    call->h = tp->h;
+    call->black = tp->black;
+    call->shift = tp->pos_shift;
+    call->nruns = tp->nruns;
+    assert_non_null(fake.frame);
+    assert_true(tp->x >= 0 && tp->y >= 0 && tp->w > 0 && tp->h > 0);
+    assert_true(tp->x + tp->w <= fake.init_x && tp->y + tp->h <= fake.init_y);
+    assert_true(tp->nruns >= 0 && tp->nruns <= MAX_RUNS);
+    for (int row = 0; row < tp->h; row++)
+        for (int col = 0; col < tp->w; col++)
+            fake.frame[(size_t)(tp->y + row) * fake.init_x + tp->x + col] = tp->black;
+    for (int r = 0; r < tp->nruns; r++) {
+        assert_true(tp->runs[r].n > 0);
+        fake.last_runs[r] = tp->runs[r];
+        for (int k = 0; k < tp->runs[r].n; k++, at++) {
+            int px = tp->pos[at] & ((1 << tp->pos_shift) - 1);
+            int py = tp->pos[at] >> tp->pos_shift;
+
+            assert_true(at < MAX_RUNS);
+            assert_true(px < tp->w && py < tp->h);
+            fake.last_pos[at] = tp->pos[at];
+            fake.frame[(size_t)(tp->y + py) * fake.init_x + tp->x + px] = tp->runs[r].pixel;
+        }
+    }
+    fake.last_nruns = tp->nruns;
+    fake.last_npoints = at;
+    call->npoints = at;
 }
 
 void ws_poll(int maxus)
@@ -1133,6 +1187,222 @@ static void test_close_frees_the_lists_and_reinit_starts_empty(void **state)
     assert_int_equal(tile_pts[0].n, 1);
 }
 
+/* --- The point plotter ---------------------------------------------------- */
+
+/* Close the display and open it again on a backend that can plot. */
+static void reopen_plotting(enum display_type type)
+{
+    display_close(device);
+    reset_fake();
+    fake.can_plot = true;
+    assert_int_equal(display_init(type, RES_FULL, &test_device), 1);
+}
+
+/* The one plot of the latest frame; fail unless there is exactly one. */
+static const fake_call *only_plot(void)
+{
+    const fake_call *found = NULL;
+
+    for (int i = 0; i < fake.ncalls; i++) {
+        if (fake.calls[i].kind == CALL_PLOT) {
+            assert_null(found);
+            found = &fake.calls[i];
+        }
+    }
+    assert_non_null(found);
+    return found;
+}
+
+static void test_backend_that_plots_is_plotted_to(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    plot_screen(40, 70, 3);
+    run_frame();
+    assert_int_equal(count_calls(CALL_DRAW), 0);
+    const fake_call *plot = only_plot();
+    assert_int_equal(plot->x, 32);
+    assert_int_equal(plot->y, 64);
+    assert_int_equal(plot->w, TILE_SIZE);
+    assert_int_equal(plot->h, TILE_SIZE);
+    assert_int_equal(plot->black, BLACK);
+    assert_int_equal(plot->shift, TILE_SHIFT);
+    assert_int_equal(plot->nruns, 1);
+    assert_int_equal(plot->npoints, 1);
+    assert_int_equal(fake.last_runs[0].pixel, colors[0][3][shade(0)]);
+    assert_int_equal(fake.last_runs[0].n, 1);
+    assert_int_equal(fake.last_pos[0], LOCAL(8, 6));
+}
+
+static void test_backend_that_cannot_plot_is_drawn_to(void **state)
+{
+    (void)state;
+
+    plot_screen(40, 70, 3);
+    run_frame();
+    assert_int_equal(count_calls(CALL_PLOT), 0);
+    assert_int_equal(count_calls(CALL_DRAW), 1);
+}
+
+static void test_plot_groups_points_by_color(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    /* Alternating levels along a row: the plot gets one run per level,
+       in the order each was first met, each in scan order. */
+    plot_screen(1, 0, 3);
+    plot_screen(2, 0, 5);
+    plot_screen(3, 0, 3);
+    plot_screen(4, 0, 5);
+    plot_screen(5, 0, 3);
+    run_frame();
+    assert_int_equal(fake.last_nruns, 2);
+    assert_int_equal(fake.last_runs[0].pixel, colors[0][3][shade(0)]);
+    assert_int_equal(fake.last_runs[0].n, 3);
+    assert_int_equal(fake.last_runs[1].pixel, colors[0][5][shade(0)]);
+    assert_int_equal(fake.last_runs[1].n, 2);
+    assert_int_equal(fake.last_pos[0], LOCAL(1, 0));
+    assert_int_equal(fake.last_pos[1], LOCAL(3, 0));
+    assert_int_equal(fake.last_pos[2], LOCAL(5, 0));
+    assert_int_equal(fake.last_pos[3], LOCAL(2, 0));
+    assert_int_equal(fake.last_pos[4], LOCAL(4, 0));
+    assert_int_equal(screen_pixel(2, 0), colors[0][5][shade(0)]);
+    assert_int_equal(screen_pixel(3, 0), colors[0][3][shade(0)]);
+}
+
+static void test_plot_separates_points_of_different_shades(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    /* Ages 0 and 1 are both at full brightness and share a run; age 2 is
+       one entry dimmer and gets its own. */
+    plot_screen(1, 0, 3);
+    display_age(VR17_STEP_US, 0);
+    plot_screen(2, 0, 3);
+    display_age(VR17_STEP_US, 0);
+    plot_screen(3, 0, 3);
+    run_frame();
+    /* Points aged 2, 1 and 0 steps: the first has dimmed. */
+    assert_int_equal(fake.last_nruns, 2);
+    assert_int_equal(fake.last_runs[0].pixel, colors[0][3][shade(2)]);
+    assert_int_equal(fake.last_runs[0].n, 1);
+    assert_int_equal(fake.last_runs[1].pixel, colors[0][3][shade(1)]);
+    assert_int_equal(fake.last_runs[1].n, 2);
+}
+
+static void test_plot_separates_the_two_beam_colors(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR20);
+
+    display_point(10, 10, 3, 0);
+    display_point(11, 10, 3, 1);
+    run_frame();
+    assert_int_equal(fake.last_nruns, 2);
+    assert_int_equal(fake.last_runs[0].pixel, colors[0][3][shade(0)]);
+    assert_int_equal(fake.last_runs[1].pixel, colors[1][3][shade(0)]);
+}
+
+static void test_plot_of_a_full_tile_places_every_point_once(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    for (int y = 0; y < TILE_SIZE; y++)
+        for (int x = 0; x < TILE_SIZE; x++)
+            plot_screen(x, y, 1 + (x + y) % 4);
+    run_frame();
+    assert_int_equal(fake.last_nruns, 4);
+    assert_int_equal(fake.last_npoints, TILE_SIZE * TILE_SIZE);
+    bool seen[TILE_SIZE * TILE_SIZE] = {false};
+    for (int i = 0; i < fake.last_npoints; i++) {
+        assert_false(seen[fake.last_pos[i]]);
+        seen[fake.last_pos[i]] = true;
+    }
+    for (int y = 0; y < TILE_SIZE; y++)
+        for (int x = 0; x < TILE_SIZE; x++)
+            assert_int_equal(screen_pixel(x, y), colors[0][1 + (x + y) % 4][shade(0)]);
+}
+
+static void test_dark_tile_is_plotted_empty_to_erase_it(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    plot_screen(5, 0, 3);
+    run_frame();
+    assert_int_equal(screen_pixel(5, 0), colors[0][3][shade(0)]);
+
+    display_age(LIFETIME * VR17_STEP_US, 0);
+    run_frame();
+    assert_int_equal(only_plot()->nruns, 0);
+    assert_int_equal(only_plot()->npoints, 0);
+    assert_int_equal(screen_pixel(5, 0), BLACK);
+    assert_int_equal(nactive, 0);
+}
+
+static void test_bucketing_leaves_its_scratch_counts_clear(void **state)
+{
+    (void)state;
+    reopen_plotting(DIS_VR17);
+
+    for (int i = 0; i < 40; i++)
+        plot_screen(i % TILE_SIZE, i / TILE_SIZE, 1 + i % 5);
+    run_frame();
+    display_age(2 * VR17_STEP_US, 0);
+    run_frame();
+    for (size_t i = 0; i < sizeof(key_count) / sizeof(key_count[0]); i++)
+        assert_int_equal(key_count[i], 0);
+}
+
+/* Plot the same scene on both kinds of backend: several tiles, mixed
+   levels, ages and an edge tile, then a step with a replot. */
+static void draw_scene(void)
+{
+    for (int round = 0; round < 4; round++) {
+        for (int i = 0; i < 300; i++)
+            display_point((i * 37) % 512, (i * 91 + round * 7) % 511, 1 + (i + round) % 5, 0);
+        display_point(511, 0, 4, 0);
+        display_point(0, 510, 2, 0);
+        run_frame();
+        display_age(VR17_STEP_US, 0);
+    }
+    run_frame();
+}
+
+static uint32_t *copy_frame(void)
+{
+    size_t n = (size_t)fake.init_x * fake.init_y;
+    uint32_t *copy = malloc(n * sizeof(*copy));
+
+    assert_non_null(copy);
+    memcpy(copy, fake.frame, n * sizeof(*copy));
+    return copy;
+}
+
+static void test_plotted_frame_matches_drawn_frame(void **state)
+{
+    (void)state;
+
+    /* LINC: 512x511, so the bottom tile row and the right column are
+       clipped. */
+    reopen(DIS_LINC, RES_FULL);
+    draw_scene();
+    uint32_t *drawn = copy_frame();
+    size_t n = (size_t)fake.init_x * fake.init_y;
+    int draws = count_calls(CALL_DRAW);
+
+    reopen_plotting(DIS_LINC);
+    draw_scene();
+    assert_int_equal(count_calls(CALL_DRAW), 0);
+    assert_true(draws > 0);
+    assert_memory_equal(fake.frame, drawn, n * sizeof(*drawn));
+    free(drawn);
+}
+
 /* --- Two threads ---------------------------------------------------------- */
 
 #define STRESS_STEPS 400
@@ -1614,6 +1884,15 @@ int main(void)
         DISPLAY_TEST(test_list_paints_what_the_stamps_say),
         DISPLAY_TEST(test_dark_tile_releases_its_list),
         DISPLAY_TEST(test_close_frees_the_lists_and_reinit_starts_empty),
+        DISPLAY_TEST(test_backend_that_plots_is_plotted_to),
+        DISPLAY_TEST(test_backend_that_cannot_plot_is_drawn_to),
+        DISPLAY_TEST(test_plot_groups_points_by_color),
+        DISPLAY_TEST(test_plot_separates_points_of_different_shades),
+        DISPLAY_TEST(test_plot_separates_the_two_beam_colors),
+        DISPLAY_TEST(test_plot_of_a_full_tile_places_every_point_once),
+        DISPLAY_TEST(test_dark_tile_is_plotted_empty_to_erase_it),
+        DISPLAY_TEST(test_bucketing_leaves_its_scratch_counts_clear),
+        DISPLAY_TEST(test_plotted_frame_matches_drawn_frame),
         DISPLAY_TEST(test_frames_race_plotting_without_losing_points),
         DISPLAY_TEST(test_light_pen_hits_within_radius),
         DISPLAY_TEST(test_light_pen_absent_never_hits),

@@ -273,17 +273,32 @@ What this says:
       Measurements; the VT11 was not re-run for the upload).
 - [x] Split `draw_tile()` into aging (stamps to a lit-point list) and
       the CPU rasterizer sink: `tile_collect()`, `tile_age()` and
-      `tile_paint()` in `display.c`, with tests on the list. Not done
-      yet: the point plotter sink and its color buckets, which wait for
-      the target texture. The list stores tile-local `uint16_t`
-      positions and stamps (not `SDL_Point`), so `display.c` stays free
-      of SDL; the plotter converts them. Measured (same timers as
+      `tile_paint()` in `display.c`, with tests on the list. The list
+      stores tile-local `uint16_t` positions and stamps (not
+      `SDL_Point`), so `display.c` stays free of SDL; the backend
+      converts them. Measured (same timers as
       above, uncommitted): `display_frame()` on the PDP-1 went from 80
       to 100 us to 42 to 62 us; on the Imlac at about 357 active tiles,
       from 690 to 830 us to 410 to 500 us.
-- [ ] Add the target texture, the bulk plotter and the capture hook,
-      and confirm with screenshots that the picture matches the CPU
-      path.
+- [x] Add the point plotter sink and its color buckets: `tile_bucket()`
+      and `tile_plot()` in `display.c` (a counting sort by color key,
+      one run per color), and `ws_can_plot()` and `ws_plot()` in
+      `ws.h`. `display.c` asks `ws_can_plot()` once after `ws_init()`.
+      `sim_ws.c` implements `ws_plot()` by building the tile's pixels,
+      so it is always correct, but `ws_can_plot()` returns false until
+      the next item, so production still sends pixels. Tests check the
+      runs and that a plotted frame equals a drawn one.
+- [ ] Add the render-target window mode to `sim_video.c` and make
+      `ws_can_plot()` true when it is available: a persistent
+      `SDL_TEXTUREACCESS_TARGET` texture in place of the streaming one,
+      a call that runs on the SDL thread to clip to the tile, fill it
+      black and draw each run with `SDL_SetRenderDrawColor` and
+      `SDL_RenderDrawPoints`, presents of the target without an upload,
+      a screenshot hook that reads the target (see Screen capture), and
+      a redraw of every tile after `SDL_RENDER_TARGETS_RESET` (Direct3D
+      9 loses target contents on a device reset; `display_repaint()` is
+      the hook). Confirm with screenshots that the picture matches the
+      CPU path, and measure the SDL thread again.
 - [ ] Choose the density threshold from the measurements.
 - [ ] Write the segment ring buffer and its tests.
 - [ ] Prototype the GPU renderer for the Imlac (P31, one component) and
