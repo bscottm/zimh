@@ -170,7 +170,7 @@ jobs:
 
             export PKG_PATH="https://cdn.NetBSD.org/pub/pkgsrc/packages/NetBSD/$(uname -p)/$(uname -r | cut -d_ -f1)/All"
             pkg_add pkgin
-            pkgin -Fy install git
+            pkgin -y install git
             unset PKG_PATH
 
             echo "Installing X11 sets."
