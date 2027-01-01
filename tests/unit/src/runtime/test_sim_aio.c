@@ -308,6 +308,20 @@ static void test_concurrent_post_and_run(void **state)
     assert_int_equal((int)sim_eventq_count(), 0);
 }
 
+/* The idle-wait flag must have boolean type and representation. */
+static void test_idle_wait_is_atomic_bool(void **state)
+{
+    sim_atomic_bool_t *idle_wait = &sim_idle_wait;
+
+    (void)state;
+
+    assert_int_equal(sizeof(sim_idle_wait), sizeof(sim_atomic_bool_t));
+    sim_atomic_bool_put(idle_wait, true);
+    assert_true(sim_atomic_bool_get(idle_wait));
+    sim_atomic_bool_put(idle_wait, false);
+    assert_false(sim_atomic_bool_get(idle_wait));
+}
+
 /* The latency in instructions is the rate times the latency in ns, held
  * between the minimum and INT32_MAX. Zero, negative and overflowing inputs
  * must neither wrap nor drop the cap below the minimum. */
@@ -344,6 +358,7 @@ static void test_interrupt_latency_is_clamped(void **state)
 int main(void)
 {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup(test_idle_wait_is_atomic_bool, setup_aio_fixture),
         cmocka_unit_test_setup(test_interrupt_latency_is_clamped, setup_aio_fixture),
         cmocka_unit_test_setup(test_posted_unit_is_queued_and_runs_once, setup_aio_fixture),
         cmocka_unit_test_setup(test_short_delays_run_in_post_order, setup_aio_fixture),

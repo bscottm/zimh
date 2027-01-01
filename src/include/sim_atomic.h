@@ -50,6 +50,25 @@
  *   Atomically exchanges the value, returning the old value.
  *   Uses SEQ_CST ordering.
  *
+ * Fixed-width and host-sized wrappers:
+ *   sim_atomic_u8_t, sim_atomic_u16_t, sim_atomic_u32_t, sim_atomic_u64_t:
+ *     Fixed-size wrappers whose public values and expected pointers use
+ *     uint8_t, uint16_t, uint32_t, and uint64_t respectively.
+ *
+ *   sim_atomic_size_t: A size_t-valued wrapper with the host's size_t width.
+ *   sim_atomic_bool_t: A bool-valued wrapper with one-byte storage.
+ *
+ *   sim_atomic_uN_init/destroy, get/put, add/sub/inc/dec, cas/exchange,
+ *   and the get/put/cas/exchange _explicit variants provide the corresponding
+ *   operations. add/sub/inc/dec return the new value. fetch_or/fetch_and
+ *   return the previous value. The size wrapper provides the integer
+ *   operations; the bool wrapper provides init/destroy, get/put, cas, and
+ *   exchange, including their _explicit variants. Default operations use
+ *   SEQ_CST.
+ *
+ *   The sim_atomic_uN_storage_t typedefs are implementation details; callers
+ *   should use only the wrapper types and their public value types.
+ *
  * Memory Ordering Notes:
  * ----------------------
  * The default operations use sequentially consistent (SEQ_CST) ordering,
@@ -67,6 +86,10 @@
 
 #if !defined(SIM_ATOMIC_H)
 #    define SIM_ATOMIC_H
+
+#    include <stdbool.h>
+#    include <stddef.h>
+#    include <stdint.h>
 
 #    if !defined(SIM_PLATFORM_H_)
 #        include "sim_platform.h"
@@ -381,6 +404,394 @@ static FORCE_INLINE sim_atomic_type_t sim_atomic_exchange(sim_atomic_value_t *p,
 
     return retval;
 }
+
+/* Fixed-width unsigned atomic wrappers.  The public API uses uintN_t
+ * values while the storage type is selected for the host compiler.  This
+ * keeps fixed-width objects fixed-width on LP64 and avoids exposing
+ * Windows Interlocked types to users of the wrapper.
+ */
+#if HAVE_STD_ATOMIC
+typedef uint8_t sim_atomic_u8_storage_t;
+typedef uint16_t sim_atomic_u16_storage_t;
+typedef uint32_t sim_atomic_u32_storage_t;
+typedef uint64_t sim_atomic_u64_storage_t;
+#elif defined(_MSC_VER)
+typedef CHAR sim_atomic_u8_storage_t;
+typedef SHORT sim_atomic_u16_storage_t;
+typedef LONG sim_atomic_u32_storage_t;
+typedef LONG64 sim_atomic_u64_storage_t;
+#else
+typedef uint8_t sim_atomic_u8_storage_t;
+typedef uint16_t sim_atomic_u16_storage_t;
+typedef uint32_t sim_atomic_u32_storage_t;
+typedef uint64_t sim_atomic_u64_storage_t;
+#endif
+
+/* Boolean and host-sized wrappers use the corresponding fixed-width
+ * storage. Public values remain bool and size_t respectively.
+ */
+typedef sim_atomic_u8_storage_t sim_atomic_bool_storage_t;
+
+#if SIZE_MAX == UINT32_MAX
+typedef sim_atomic_u32_storage_t sim_atomic_size_storage_t;
+#elif SIZE_MAX == UINT64_MAX
+typedef sim_atomic_u64_storage_t sim_atomic_size_storage_t;
+#else
+#    error "sim_atomic_size_t requires a 32-bit or 64-bit size_t"
+#endif
+
+typedef struct sim_atomic_u8_s {
+    SIM_ATOMIC_TYPE(sim_atomic_u8_storage_t) value;
+} sim_atomic_u8_t;
+
+typedef struct sim_atomic_u16_s {
+    SIM_ATOMIC_TYPE(sim_atomic_u16_storage_t) value;
+} sim_atomic_u16_t;
+
+typedef struct sim_atomic_u32_s {
+    SIM_ATOMIC_TYPE(sim_atomic_u32_storage_t) value;
+} sim_atomic_u32_t;
+
+typedef struct sim_atomic_u64_s {
+    SIM_ATOMIC_TYPE(sim_atomic_u64_storage_t) value;
+} sim_atomic_u64_t;
+
+typedef struct sim_atomic_bool_s {
+    SIM_ATOMIC_TYPE(sim_atomic_bool_storage_t) value;
+} sim_atomic_bool_t;
+
+typedef struct sim_atomic_size_s {
+    SIM_ATOMIC_TYPE(sim_atomic_size_storage_t) value;
+} sim_atomic_size_t;
+
+_Static_assert(sizeof(sim_atomic_bool_t) == sizeof(uint8_t),
+               "sim_atomic_bool_t must remain one byte");
+_Static_assert(sizeof(sim_atomic_size_t) == sizeof(size_t),
+               "sim_atomic_size_t must match size_t");
+_Static_assert(sizeof(sim_atomic_u8_t) == sizeof(uint8_t),
+               "sim_atomic_u8_t must remain one byte");
+_Static_assert(sizeof(sim_atomic_u16_t) == sizeof(uint16_t),
+               "sim_atomic_u16_t must remain two bytes");
+_Static_assert(sizeof(sim_atomic_u32_t) == sizeof(uint32_t),
+               "sim_atomic_u32_t must remain four bytes");
+_Static_assert(sizeof(sim_atomic_u64_t) == sizeof(uint64_t),
+               "sim_atomic_u64_t must remain eight bytes");
+
+#if defined(_MSC_VER)
+#    include <intrin.h>
+#endif
+
+/* Operations used by the fixed-width function generator below.  The
+ * extra operation arguments are ignored by the C11 and GCC/Clang paths.
+ */
+#if HAVE_STD_ATOMIC
+#    define SIM_ATOMIC_FIXED_LOAD(TYPE, STORAGE, P, ORDER, RETVAL, ...)       \
+        do {                                                                 \
+            (RETVAL) = atomic_load_explicit(&(P)->value, (ORDER));            \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_STORE(TYPE, STORAGE, P, VALUE, ORDER, ...)       \
+        do {                                                                 \
+            atomic_store_explicit(&(P)->value, (VALUE), (ORDER));             \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_CAS(TYPE, STORAGE, P, EXPECTED, DESIRED,         \
+                                 SUCCESS, FAILURE, RESULT, ...)                \
+        do {                                                                 \
+            *(RESULT) = atomic_compare_exchange_strong_explicit(              \
+                &(P)->value, (EXPECTED), *(DESIRED), (SUCCESS), (FAILURE));    \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_EXCHANGE(TYPE, STORAGE, P, VALUE, ORDER, ...)    \
+        atomic_exchange_explicit(&(P)->value, (VALUE), (ORDER))
+
+#elif defined(_MSC_VER)
+#    define SIM_ATOMIC_FIXED_LOAD(TYPE, STORAGE, P, ORDER, RETVAL,            \
+                                  EXCHANGE_OP, CAS_OP)                        \
+        do {                                                                 \
+            (void)(ORDER);                                                   \
+            (RETVAL) = (TYPE)CAS_OP((STORAGE volatile *)&(P)->value, 0, 0);   \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_STORE(TYPE, STORAGE, P, VALUE, ORDER,            \
+                                   EXCHANGE_OP, CAS_OP)                       \
+        do {                                                                 \
+            (void)(ORDER);                                                   \
+            (void)EXCHANGE_OP((STORAGE volatile *)&(P)->value,                \
+                              (STORAGE)(VALUE));                             \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_CAS(TYPE, STORAGE, P, EXPECTED, DESIRED,         \
+                                 SUCCESS, FAILURE, RESULT, EXCHANGE_OP,       \
+                                 CAS_OP)                                     \
+        do {                                                                 \
+            STORAGE sim_atomic_fixed_old_ =                                   \
+                CAS_OP((STORAGE volatile *)&(P)->value, *(DESIRED),           \
+                       *(EXPECTED));                                          \
+            (void)(SUCCESS);                                                 \
+            (void)(FAILURE);                                                 \
+            *(RESULT) = (sim_atomic_fixed_old_ == *(EXPECTED));               \
+            if (!*(RESULT))                                                  \
+                *(EXPECTED) = sim_atomic_fixed_old_;                         \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_EXCHANGE(TYPE, STORAGE, P, VALUE, ORDER,         \
+                                      EXCHANGE_OP, CAS_OP)                    \
+        ((void)(ORDER), (TYPE)EXCHANGE_OP(                                   \
+                            (STORAGE volatile *)&(P)->value, (STORAGE)(VALUE)))
+
+#elif defined(__GNUC__) || defined(__clang__)
+#    define SIM_ATOMIC_FIXED_LOAD(TYPE, STORAGE, P, ORDER, RETVAL, ...)       \
+        do {                                                                 \
+            STORAGE sim_atomic_fixed_old_ = (STORAGE)0;                      \
+            __atomic_load((STORAGE volatile *)&(P)->value,                   \
+                          &sim_atomic_fixed_old_, (ORDER));                  \
+            (RETVAL) = (TYPE)sim_atomic_fixed_old_;                          \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_STORE(TYPE, STORAGE, P, VALUE, ORDER, ...)       \
+        do {                                                                 \
+            STORAGE sim_atomic_fixed_value_ = (STORAGE)(VALUE);              \
+            __atomic_store(&(P)->value, &sim_atomic_fixed_value_, (ORDER));   \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_CAS(TYPE, STORAGE, P, EXPECTED, DESIRED,         \
+                                 SUCCESS, FAILURE, RESULT, ...)                \
+        do {                                                                 \
+            *(RESULT) = __atomic_compare_exchange(                           \
+                &(P)->value, (EXPECTED), (DESIRED), 0, (SUCCESS),             \
+                (FAILURE));                                                  \
+        } while (0)
+
+#    define SIM_ATOMIC_FIXED_EXCHANGE(TYPE, STORAGE, P, VALUE, ORDER, ...)    \
+        __atomic_exchange_n(&(P)->value, (STORAGE)(VALUE), (ORDER))
+
+#else
+#    error "Fixed-width atomics require C11, MSVC, or GCC/Clang atomics."
+#endif
+
+/* Define one complete fixed-width API.  CAS updates *expected on failure.
+ * add/sub return the new value; fetch_or/fetch_and return the old value.
+ * RMW operations use CAS loops so their behavior is identical on every host,
+ * including hosts where a native fetch-operation is unavailable.  Default
+ * RMW operations use SEQ_CST ordering.
+ */
+#define SIM_ATOMIC_DEFINE_INTEGER(NAME, TYPE, STORAGE, EXCHANGE_OP, CAS_OP)         \
+    static FORCE_INLINE void sim_atomic_##NAME##_init(sim_atomic_##NAME##_t *p)    \
+    {                                                                          \
+        p->value = (STORAGE)0;                                                 \
+    }                                                                          \
+    static FORCE_INLINE void sim_atomic_##NAME##_destroy(                        \
+        sim_atomic_##NAME##_t *p)                                                \
+    {                                                                          \
+        p->value = (STORAGE)~(TYPE)0;                                          \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_get_explicit(                   \
+        const sim_atomic_##NAME##_t *p, sim_memory_order_t order)                \
+    {                                                                          \
+        TYPE retval;                                                           \
+        SIM_ATOMIC_FIXED_LOAD(TYPE, STORAGE, p, order, retval,                 \
+                              EXCHANGE_OP, CAS_OP);                            \
+        return retval;                                                         \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_get(                            \
+        const sim_atomic_##NAME##_t *p)                                          \
+    {                                                                          \
+        return sim_atomic_##NAME##_get_explicit(p, SIM_ATOMIC_SEQ_CST);          \
+    }                                                                          \
+    static FORCE_INLINE void sim_atomic_##NAME##_put_explicit(                   \
+        sim_atomic_##NAME##_t *p, TYPE newval, sim_memory_order_t order)         \
+    {                                                                          \
+        SIM_ATOMIC_FIXED_STORE(TYPE, STORAGE, p, newval, order,                \
+                               EXCHANGE_OP, CAS_OP);                           \
+    }                                                                          \
+    static FORCE_INLINE void sim_atomic_##NAME##_put(                            \
+        sim_atomic_##NAME##_t *p, TYPE newval)                                   \
+    {                                                                          \
+        sim_atomic_##NAME##_put_explicit(p, newval, SIM_ATOMIC_SEQ_CST);         \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_exchange_explicit(              \
+        sim_atomic_##NAME##_t *p, TYPE newval, sim_memory_order_t order)         \
+    {                                                                          \
+        return (TYPE)SIM_ATOMIC_FIXED_EXCHANGE(                                \
+            TYPE, STORAGE, p, newval, order, EXCHANGE_OP, CAS_OP);             \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_exchange(                       \
+        sim_atomic_##NAME##_t *p, TYPE newval)                                   \
+    {                                                                          \
+        return sim_atomic_##NAME##_exchange_explicit(p, newval,                  \
+                                                   SIM_ATOMIC_SEQ_CST);        \
+    }                                                                          \
+    static FORCE_INLINE int sim_atomic_##NAME##_cas_explicit(                    \
+        sim_atomic_##NAME##_t *p, TYPE *expected, TYPE desired,                  \
+        sim_memory_order_t success, sim_memory_order_t failure)                \
+    {                                                                          \
+        STORAGE expected_value = (STORAGE)*expected;                           \
+        STORAGE desired_value = (STORAGE)desired;                              \
+        int result;                                                            \
+        SIM_ATOMIC_FIXED_CAS(TYPE, STORAGE, p, &expected_value,                \
+                             &desired_value, success, failure, &result,        \
+                             EXCHANGE_OP, CAS_OP);                             \
+        if (!result)                                                           \
+            *expected = (TYPE)expected_value;                                  \
+        return result;                                                         \
+    }                                                                          \
+    static FORCE_INLINE int sim_atomic_##NAME##_cas(                             \
+        sim_atomic_##NAME##_t *p, TYPE *expected, TYPE desired)                  \
+    {                                                                          \
+        return sim_atomic_##NAME##_cas_explicit(p, expected, desired,            \
+                                              SIM_ATOMIC_SEQ_CST,              \
+                                              SIM_ATOMIC_SEQ_CST);             \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_add(                            \
+        sim_atomic_##NAME##_t *p, TYPE x)                                        \
+    {                                                                          \
+        TYPE current = sim_atomic_##NAME##_get(p);                               \
+        for (;;) {                                                             \
+            TYPE desired = (TYPE)(current + x);                                \
+            if (sim_atomic_##NAME##_cas(p, &current, desired))                   \
+                return desired;                                                \
+        }                                                                      \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_sub(                            \
+        sim_atomic_##NAME##_t *p, TYPE x)                                        \
+    {                                                                          \
+        TYPE current = sim_atomic_##NAME##_get(p);                               \
+        for (;;) {                                                             \
+            TYPE desired = (TYPE)(current - x);                                \
+            if (sim_atomic_##NAME##_cas(p, &current, desired))                   \
+                return desired;                                                \
+        }                                                                      \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_inc(sim_atomic_##NAME##_t *p)     \
+    {                                                                          \
+        return sim_atomic_##NAME##_add(p, (TYPE)1);                              \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_dec(sim_atomic_##NAME##_t *p)     \
+    {                                                                          \
+        return sim_atomic_##NAME##_sub(p, (TYPE)1);                              \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_fetch_or(                       \
+        sim_atomic_##NAME##_t *p, TYPE mask)                                     \
+    {                                                                          \
+        TYPE current = sim_atomic_##NAME##_get(p);                               \
+        for (;;) {                                                             \
+            TYPE desired = (TYPE)(current | mask);                             \
+            TYPE old = current;                                                \
+            if (sim_atomic_##NAME##_cas(p, &current, desired))                   \
+                return old;                                                    \
+        }                                                                      \
+    }                                                                          \
+    static FORCE_INLINE TYPE sim_atomic_##NAME##_fetch_and(                      \
+        sim_atomic_##NAME##_t *p, TYPE mask)                                     \
+    {                                                                          \
+        TYPE current = sim_atomic_##NAME##_get(p);                               \
+        for (;;) {                                                             \
+            TYPE desired = (TYPE)(current & mask);                             \
+            TYPE old = current;                                                \
+            if (sim_atomic_##NAME##_cas(p, &current, desired))                   \
+                return old;                                                    \
+        }                                                                      \
+    }
+
+SIM_ATOMIC_DEFINE_INTEGER(u8, uint8_t, sim_atomic_u8_storage_t,
+                          InterlockedExchange8, _InterlockedCompareExchange8)
+SIM_ATOMIC_DEFINE_INTEGER(u16, uint16_t, sim_atomic_u16_storage_t,
+                          InterlockedExchange16, InterlockedCompareExchange16)
+SIM_ATOMIC_DEFINE_INTEGER(u32, uint32_t, sim_atomic_u32_storage_t,
+                          InterlockedExchange, InterlockedCompareExchange)
+SIM_ATOMIC_DEFINE_INTEGER(u64, uint64_t, sim_atomic_u64_storage_t,
+                          InterlockedExchange64, InterlockedCompareExchange64)
+
+#if defined(_MSC_VER) && !HAVE_STD_ATOMIC && !defined(_WIN64)
+SIM_ATOMIC_DEFINE_INTEGER(size, size_t, sim_atomic_size_storage_t,
+                          InterlockedExchange, InterlockedCompareExchange)
+#else
+SIM_ATOMIC_DEFINE_INTEGER(size, size_t, sim_atomic_size_storage_t,
+                          InterlockedExchange64, InterlockedCompareExchange64)
+#endif
+
+static FORCE_INLINE void sim_atomic_bool_init(sim_atomic_bool_t *p)
+{
+    p->value = (sim_atomic_bool_storage_t)0;
+}
+
+static FORCE_INLINE void sim_atomic_bool_destroy(sim_atomic_bool_t *p)
+{
+    p->value = (sim_atomic_bool_storage_t)1;
+}
+
+static FORCE_INLINE bool sim_atomic_bool_get_explicit(
+    const sim_atomic_bool_t *p, sim_memory_order_t order)
+{
+    bool retval;
+    SIM_ATOMIC_FIXED_LOAD(bool, sim_atomic_bool_storage_t, p, order, retval,
+                          InterlockedExchange8, _InterlockedCompareExchange8);
+    return retval;
+}
+
+static FORCE_INLINE bool sim_atomic_bool_get(const sim_atomic_bool_t *p)
+{
+    return sim_atomic_bool_get_explicit(p, SIM_ATOMIC_SEQ_CST);
+}
+
+static FORCE_INLINE void sim_atomic_bool_put_explicit(
+    sim_atomic_bool_t *p, bool newval, sim_memory_order_t order)
+{
+    SIM_ATOMIC_FIXED_STORE(bool, sim_atomic_bool_storage_t, p, newval, order,
+                           InterlockedExchange8, _InterlockedCompareExchange8);
+}
+
+static FORCE_INLINE void sim_atomic_bool_put(sim_atomic_bool_t *p, bool newval)
+{
+    sim_atomic_bool_put_explicit(p, newval, SIM_ATOMIC_SEQ_CST);
+}
+
+static FORCE_INLINE bool sim_atomic_bool_exchange_explicit(
+    sim_atomic_bool_t *p, bool newval, sim_memory_order_t order)
+{
+    return (bool)SIM_ATOMIC_FIXED_EXCHANGE(
+        bool, sim_atomic_bool_storage_t, p, newval, order,
+        InterlockedExchange8, _InterlockedCompareExchange8);
+}
+
+static FORCE_INLINE bool sim_atomic_bool_exchange(sim_atomic_bool_t *p,
+                                                   bool newval)
+{
+    return sim_atomic_bool_exchange_explicit(p, newval, SIM_ATOMIC_SEQ_CST);
+}
+
+static FORCE_INLINE int sim_atomic_bool_cas_explicit(
+    sim_atomic_bool_t *p, bool *expected, bool desired,
+    sim_memory_order_t success, sim_memory_order_t failure)
+{
+    sim_atomic_bool_storage_t expected_value =
+        (sim_atomic_bool_storage_t)*expected;
+    sim_atomic_bool_storage_t desired_value =
+        (sim_atomic_bool_storage_t)desired;
+    int result;
+
+    SIM_ATOMIC_FIXED_CAS(bool, sim_atomic_bool_storage_t, p, &expected_value,
+                         &desired_value, success, failure, &result,
+                         InterlockedExchange8, _InterlockedCompareExchange8);
+    if (!result)
+        *expected = (bool)expected_value;
+    return result;
+}
+
+static FORCE_INLINE int sim_atomic_bool_cas(sim_atomic_bool_t *p,
+                                             bool *expected, bool desired)
+{
+    return sim_atomic_bool_cas_explicit(p, expected, desired,
+                                        SIM_ATOMIC_SEQ_CST,
+                                        SIM_ATOMIC_SEQ_CST);
+}
+
+#undef SIM_ATOMIC_DEFINE_INTEGER
+#undef SIM_ATOMIC_FIXED_LOAD
+#undef SIM_ATOMIC_FIXED_STORE
+#undef SIM_ATOMIC_FIXED_CAS
+#undef SIM_ATOMIC_FIXED_EXCHANGE
 
 static FORCE_INLINE void sim_memory_barrier_acquire(void)
 {

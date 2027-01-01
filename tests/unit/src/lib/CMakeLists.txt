@@ -33,6 +33,15 @@ add_unit_test(unit-tailq
     USES_AIO
 )
 
+add_unit_test(unit-sim-atomic
+    LABEL unit
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_sim_atomic.c
+    INCLUDES
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/tests/unit/support
+)
+
 add_unit_test(unit-thread-ops
     SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/test_thread_ops.c

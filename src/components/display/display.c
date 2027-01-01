@@ -39,13 +39,13 @@
  */
 
 #include <math.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "display.h"
+#include "sim_atomic.h"
 #include "sim_types.h"
 #include "ws.h"
 #include "xalloc.h"
@@ -406,9 +406,9 @@ static struct display displays[] = {
 #define FRAME_MS    10
 
 /* Shared between the simulator thread and display_frame(). */
-static _Atomic uint32_t *stamps;        /* per pixel, screen order (top row first) */
-static _Atomic uint8_t *tile_dirty;     /* per tile, set when a stamp changes */
-static _Atomic uint32_t now_step;       /* the step clock */
+static sim_atomic_u32_t *stamps;     /* per-pixel stamps, top row first */
+static sim_atomic_u8_t *tile_dirty;  /* per tile, set when a stamp changes */
+static sim_atomic_u32_t now_step;    /* the step clock */
 
 /* Simulator thread only. */
 static int step_elapsed;                /* simulated us into the current step */
@@ -508,7 +508,8 @@ step_age(uint32_t now, uint32_t stamp_step)
 int
 display_is_blank(void)
 {
-    uint32_t now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    uint32_t now = sim_atomic_u32_get_explicit(
+        &now_step, SIM_ATOMIC_RELAXED);
 
     return !any_lit || step_age(now, last_lit_step) >= LIFETIME;
 }
@@ -520,7 +521,7 @@ mark_dirty(int x, int y)
 {
     int tile = (y >> TILE_SHIFT) * xtiles + (x >> TILE_SHIFT);
 
-    atomic_store_explicit(&tile_dirty[tile], 1, memory_order_release);
+    sim_atomic_u8_put_explicit(&tile_dirty[tile], 1, SIM_ATOMIC_RELEASE);
 }
 
 /* Add a tile to the active list, if it is not there already. */
@@ -586,10 +587,12 @@ tile_collect(int tile)
     tile_rect(tile, &x0, &y0, &w, &h);
     tp->n = 0;
     for (y = 0; y < h; y++) {
-        _Atomic uint32_t *row = stamps + (size_t)(y0 + y) * (size_t)xpixels + x0;
+        sim_atomic_u32_t *row =
+            stamps + (size_t)(y0 + y) * (size_t)xpixels + x0;
 
         for (x = 0; x < w; x++) {
-            uint32_t s = atomic_load_explicit(&row[x], memory_order_relaxed);
+            uint32_t s = sim_atomic_u32_get_explicit(
+                &row[x], SIM_ATOMIC_RELAXED);
 
             if (s == 0)
                 continue;
@@ -614,7 +617,7 @@ static void
 tile_age(int tile, uint32_t now)
 {
     struct tile_points *tp = &tile_pts[tile];
-    _Atomic uint32_t *origin;
+    sim_atomic_u32_t *origin;
     int x0, y0, w, h;
     int i, kept = 0;
 
@@ -625,11 +628,13 @@ tile_age(int tile, uint32_t now)
         int p = tp->pos[i];
 
         if (step_age(now, STAMP_STEP(s)) >= LIFETIME) {
-            _Atomic uint32_t *at = origin + (size_t)(p >> TILE_SHIFT) * (size_t)xpixels
-                                          + (p & (TILE_SIZE - 1));
+            sim_atomic_u32_t *at =
+                origin + (size_t)(p >> TILE_SHIFT) * (size_t)xpixels
+                + (p & (TILE_SIZE - 1));
+            uint32_t expected = s;
 
-            atomic_compare_exchange_strong_explicit(at, &s, 0,
-                memory_order_relaxed, memory_order_relaxed);
+            sim_atomic_u32_cas_explicit(
+                at, &expected, 0, SIM_ATOMIC_RELAXED, SIM_ATOMIC_RELAXED);
             continue;
         }
         tp->pos[kept] = tp->pos[i];
@@ -770,16 +775,18 @@ draw_tile(int tile, uint32_t now, bool rescan)
 static void
 display_frame(void *arg)
 {
-    uint32_t now = atomic_load_explicit(&now_step, memory_order_acquire);
+    uint32_t now = sim_atomic_u32_get_explicit(
+        &now_step, SIM_ATOMIC_ACQUIRE);
     bool stepped = (now != drawn_step);
     int ntiles = xtiles * ytiles;
     int tile, i;
 
     (void)arg;
     for (tile = 0; tile < ntiles; tile++) {
-        if (!atomic_load_explicit(&tile_dirty[tile], memory_order_relaxed))
+        if (!sim_atomic_u8_get_explicit(&tile_dirty[tile], SIM_ATOMIC_RELAXED))
             continue;
-        atomic_exchange_explicit(&tile_dirty[tile], 0, memory_order_acquire);
+        (void)sim_atomic_u8_exchange_explicit(&tile_dirty[tile], 0,
+                                              SIM_ATOMIC_ACQUIRE);
         tile_stale[tile] = true;
         activate_tile(tile);
     }
@@ -975,11 +982,14 @@ display_age(int t,          /* simulated us since last call */
         return 0;
 
     do {
-        uint32_t now = atomic_load_explicit(&now_step, memory_order_relaxed);
+        uint32_t now = sim_atomic_u32_get_explicit(
+            &now_step, SIM_ATOMIC_RELAXED);
 
         if (!display_is_blank())
             changed = 1;
-        atomic_store_explicit(&now_step, (now + 1) & STEP_MASK, memory_order_release);
+        sim_atomic_u32_put_explicit(
+            &now_step, ((now + 1) & STEP_MASK),
+            SIM_ATOMIC_RELEASE);
         step_elapsed -= step_us;
     } while (step_elapsed >= step_us);
 
@@ -993,7 +1003,7 @@ display_repaint(void) {
     int tile;
 
     for (tile = 0; tile < xtiles * ytiles; tile++)
-        atomic_store_explicit(&tile_dirty[tile], 1, memory_order_release);
+        sim_atomic_u8_put_explicit(&tile_dirty[tile], 1, SIM_ATOMIC_RELEASE);
 }
 
 /* True if pixel (x, y) is on the display. */
@@ -1021,8 +1031,9 @@ to_pixel(int v)
 static inline void
 stamp_pixel(int x, int sy, uint32_t now, int level, int color)
 {
-    _Atomic uint32_t *sp = stamps + (size_t)sy * (size_t)xpixels + x;
-    uint32_t old = atomic_load_explicit(sp, memory_order_relaxed);
+    sim_atomic_u32_t *sp = stamps + (size_t)sy * (size_t)xpixels + x;
+    uint32_t old = sim_atomic_u32_get_explicit(
+        sp, SIM_ATOMIC_RELAXED);
     uint32_t stamp;
 
     /*
@@ -1054,7 +1065,8 @@ stamp_pixel(int x, int sy, uint32_t now, int level, int color)
      */
     stamp = STAMP(now, level, color);   /* save color even if monochrome */
     if (stamp != old) {
-        atomic_store_explicit(sp, stamp, memory_order_relaxed);
+        sim_atomic_u32_put_explicit(
+            sp, stamp, SIM_ATOMIC_RELAXED);
         mark_dirty(x, sy);
     }
 }
@@ -1072,7 +1084,7 @@ intensify(int x,            /* 0..xpixels */
     if (!in_frame(x, y))
         return 0;           /* limit to display */
 
-    now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    now = sim_atomic_u32_get_explicit(&now_step, SIM_ATOMIC_RELAXED);
     stamp_pixel(x, ypixels - 1 - y, now, level, color);
     any_lit = true;
     last_lit_step = now;
@@ -1150,7 +1162,7 @@ display_line(int x1,        /* 0..xpixels (unscaled) */
     level -= DISPLAY_INT_MIN;       /* make zero based */
 #endif
 
-    now = atomic_load_explicit(&now_step, memory_order_relaxed);
+    now = sim_atomic_u32_get_explicit(&now_step, SIM_ATOMIC_RELAXED);
     inside = in_frame(x1, y1) && in_frame(x2, y2);
     dx = x2 - x1;
     dy = y2 - y1;
@@ -1314,13 +1326,13 @@ alloc_tiles(void)
         return false;
         }
     for (i = 0; i < npixels; i++)
-        atomic_init(&stamps[i], 0);
+        sim_atomic_u32_init(&stamps[i]);
     for (i = 0; i < ntiles; i++) {
-        atomic_init(&tile_dirty[i], 0);
+        sim_atomic_u8_init(&tile_dirty[i]);
         active_slot[i] = -1;
         }
     nactive = 0;
-    atomic_store(&now_step, 0);
+    sim_atomic_u32_put(&now_step, 0);
     drawn_step = 0;
     step_elapsed = 0;
     any_lit = false;

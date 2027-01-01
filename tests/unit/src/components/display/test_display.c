@@ -22,6 +22,7 @@
 
 #include "test_cmocka.h"
 
+#include "sim_atomic.h"
 #include "sim_threads.h"
 
 #if defined(__clang__)
@@ -308,7 +309,8 @@ static uint32_t pixel_at(int x, int y)
 /* The stamp of display point (x, y), (0, 0) at the lower left. */
 static uint32_t stamp_at(int x, int y)
 {
-    return atomic_load(&stamps[(size_t)(ypixels - 1 - y) * xpixels + x]);
+    return sim_atomic_u32_get(
+        &stamps[(size_t)(ypixels - 1 - y) * xpixels + x]);
 }
 
 /* Count the pixels with a stamp. */
@@ -316,7 +318,7 @@ static int count_stamped(void)
 {
     int n = 0;
     for (size_t i = 0; i < (size_t)xpixels * ypixels; i++)
-        if (atomic_load(&stamps[i]) != 0)
+        if (sim_atomic_u32_get(&stamps[i]) != 0)
             n++;
     return n;
 }
@@ -509,27 +511,40 @@ static void test_step_clock_advances_on_simulated_time(void **state)
 {
     (void)state;
 
-    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 0);
     display_age(VR17_STEP_US - 1, 0);
-    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 0);
     display_age(1, 0);
-    assert_int_equal(atomic_load(&now_step), 1);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 1);
     /* One call can pass several steps; the remainder carries over. */
     display_age(3 * VR17_STEP_US + 7, 0);
-    assert_int_equal(atomic_load(&now_step), 4);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 4);
     display_age(VR17_STEP_US - 7, 0);
-    assert_int_equal(atomic_load(&now_step), 5);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 5);
+}
+
+/* Verify that all shared display state uses the atomic wrappers. */
+static void test_shared_state_uses_atomic_wrappers(void **state)
+{
+    (void)state;
+
+    sim_atomic_u32_put(&now_step, 7);
+    sim_atomic_u32_put(&stamps[0], 11);
+    sim_atomic_u8_put(&tile_dirty[0], 1);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 7);
+    assert_int_equal(sim_atomic_u32_get(&stamps[0]), 11);
+    assert_int_equal(sim_atomic_u8_get(&tile_dirty[0]), 1);
 }
 
 static void test_step_clock_wraps_at_24_bits(void **state)
 {
     (void)state;
 
-    atomic_store(&now_step, STEP_MASK - 1);
+    sim_atomic_u32_put(&now_step, STEP_MASK - 1);
     drawn_step = STEP_MASK - 1;
     display_point(3, 4, MAXLEVEL, 0);
     display_age(3 * VR17_STEP_US, 0);
-    assert_int_equal(atomic_load(&now_step), 1);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 1);
     run_frame();
     assert_int_equal(pixel_at(3, 4), colors[0][MAXLEVEL][shade(3)]);
     assert_false(display_is_blank());
@@ -608,9 +623,9 @@ static void test_age_below_one_step_accumulates(void **state)
     for (int i = 0; i < 49; i++)
         assert_int_equal(display_age(VR17_STEP_US / 50, 0), 0);
     assert_int_equal(run_frame(), 0);
-    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 0);
     assert_int_equal(display_age(VR17_STEP_US / 50, 0), 1);
-    assert_int_equal(atomic_load(&now_step), 1);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 1);
     assert_int_equal(run_frame(), 1);
     assert_int_equal(pixel_at(1, 1), colors[0][3][shade(1)]);
 }
@@ -816,18 +831,18 @@ static void test_close_with_lit_points_then_reinit_starts_fresh(void **state)
     reopen(DIS_VR17, RES_FULL);
     assert_true(display_is_blank());
     assert_int_equal(count_stamped(), 0);
-    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 0);
     assert_int_equal(run_frame(), 0);
 
     /* A fresh point takes a full step to age: the partial step was
        dropped with the old display. */
     display_point(2, 2, 3, 0);
     display_age(VR17_STEP_US - DELAY_UNIT, 0);
-    assert_int_equal(atomic_load(&now_step), 0);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 0);
     run_frame();
     assert_int_equal(pixel_at(2, 2), colors[0][3][shade(0)]);
     display_age(DELAY_UNIT, 0);
-    assert_int_equal(atomic_load(&now_step), 1);
+    assert_int_equal(sim_atomic_u32_get(&now_step), 1);
     display_age(VR17_STEP_US, 0);
     run_frame();
     assert_int_equal(pixel_at(2, 2), colors[0][3][shade(2)]);
@@ -985,7 +1000,7 @@ static uint32_t screen_pixel(int sx, int sy)
 /* The stamp at screen (sx, sy), (0, 0) the top left. */
 static uint32_t screen_stamp(int sx, int sy)
 {
-    return atomic_load(&stamps[(size_t)sy * xpixels + sx]);
+    return sim_atomic_u32_get(&stamps[(size_t)sy * xpixels + sx]);
 }
 
 /* A point's tile-local position as the lists store it. */
@@ -1034,7 +1049,7 @@ static void test_step_tick_ages_the_list_without_rescanning(void **state)
 
     /* A stamp that is in the stamps but was never announced by a dirty
        tile: only a rescan would find it. */
-    atomic_store(&stamps[2 * xpixels + 9], STAMP(0, 4, 0));
+    sim_atomic_u32_put(&stamps[2 * xpixels + 9], STAMP(0, 4, 0));
     display_age(VR17_STEP_US, 0);
     assert_int_equal(run_frame(), 1);
     assert_int_equal(tile_pts[0].n, 1);
@@ -1081,10 +1096,29 @@ static void test_replot_after_collection_survives_expiry(void **state)
 
     /* The simulator thread restamps the pixel after the frame collected
        it, then the frame ages its older list entry past its lifetime. */
-    atomic_store(&stamps[4 * xpixels + 4], STAMP(LIFETIME, 3, 0));
+    sim_atomic_u32_put(&stamps[4 * xpixels + 4],
+                   STAMP(LIFETIME, 3, 0));
     tile_age(0, LIFETIME);
     assert_int_equal(tile_pts[0].n, 0);
     assert_int_equal(screen_stamp(4, 4), STAMP(LIFETIME, 3, 0));
+}
+
+/* Exercise CAS when a stamp's high bit is set near the step-clock wrap. */
+static void test_expired_high_bit_stamp_is_cleared(void **state)
+{
+    uint32_t now;
+
+    (void)state;
+
+    sim_atomic_u32_put(&now_step, STEP_MASK - 1);
+    plot_screen(4, 4, 3);
+    run_frame();
+
+    now = (STEP_MASK - 1 + LIFETIME) & STEP_MASK;
+    sim_atomic_u32_put(&now_step, now);
+    tile_age(0, now);
+    assert_int_equal(tile_pts[0].n, 0);
+    assert_int_equal(screen_stamp(4, 4), 0);
 }
 
 static void test_full_tile_lists_every_pixel(void **state)
@@ -1133,12 +1167,12 @@ static void test_list_paints_what_the_stamps_say(void **state)
         display_age(VR17_STEP_US, 0);
     }
     run_frame();
-    check_tile_against_stamps(atomic_load(&now_step));
+    check_tile_against_stamps(sim_atomic_u32_get(&now_step));
 
     /* Later the oldest rounds have expired and the rest are older. */
     display_age((LIFETIME - 3) * VR17_STEP_US, 0);
     run_frame();
-    check_tile_against_stamps(atomic_load(&now_step));
+    check_tile_against_stamps(sim_atomic_u32_get(&now_step));
     assert_true(tile_pts[0].n > 0);
     assert_true(tile_pts[0].n < TILE_SIZE * TILE_SIZE);
 }
@@ -1407,8 +1441,8 @@ static void test_plotted_frame_matches_drawn_frame(void **state)
 
 #define STRESS_STEPS 400
 
-static _Atomic bool stress_done;
-static _Atomic int stress_frames;
+static sim_atomic_u8_t stress_done;
+static sim_atomic_u32_t stress_frames;
 
 /* The simulator side of the stress test: plot a moving pattern, so tiles
    keep going dark and lighting up, and step the clock. It runs until at
@@ -1416,7 +1450,9 @@ static _Atomic int stress_frames;
 static THREAD_FUNC_DEFN(stress_plotter)
 {
     (void)arg;
-    for (int step = 0; step < STRESS_STEPS || atomic_load(&stress_frames) < 50; step++) {
+    for (int step = 0;
+         step < STRESS_STEPS || sim_atomic_u32_get(&stress_frames) < 50;
+         step++) {
         for (int i = 0; i < 2000; i++) {
             int x = (i * 37 + step * 11) % 1024;
             int y = (i * 53 + step * 7) % 1024;
@@ -1424,7 +1460,7 @@ static THREAD_FUNC_DEFN(stress_plotter)
         }
         display_age(VR17_STEP_US, 0);
     }
-    atomic_store(&stress_done, true);
+    sim_atomic_u8_put(&stress_done, 1);
     return THREAD_FUNC_RETURN(NULL);
 }
 
@@ -1437,22 +1473,23 @@ static void test_frames_race_plotting_without_losing_points(void **state)
     (void)state;
 
     fake.quiet = true;
-    atomic_store(&stress_done, false);
-    atomic_store(&stress_frames, 0);
+    sim_atomic_u8_init(&stress_done);
+    sim_atomic_u32_init(&stress_frames);
     assert_int_equal(sim_thread_create(&thread, stress_plotter, NULL), 0);
-    while (!atomic_load(&stress_done)) {
+    while (!sim_atomic_u8_get(&stress_done)) {
         fake.frame_fn(fake.frame_arg);
-        atomic_fetch_add(&stress_frames, 1);
+        (void)sim_atomic_u32_inc(&stress_frames);
     }
     sim_thread_join(thread, NULL);
     fake.frame_fn(fake.frame_arg);
     fake.quiet = false;
 
-    uint32_t now = atomic_load(&now_step);
+    uint32_t now = sim_atomic_u32_get(&now_step);
     int lit = 0;
     for (int y = 0; y < ypixels; y++) {
         for (int x = 0; x < xpixels; x++) {
-            uint32_t s = atomic_load(&stamps[(size_t)y * xpixels + x]);
+            uint32_t s = sim_atomic_u32_get(
+                &stamps[(size_t)y * xpixels + x]);
             uint32_t want = BLACK;
 
             if (s != 0 && step_age(now, STAMP_STEP(s)) < LIFETIME) {
@@ -1853,6 +1890,7 @@ int main(void)
         DISPLAY_TEST(test_stamp_packs_step_level_and_color),
         DISPLAY_TEST(test_step_age_wraps_and_treats_future_stamps_as_new),
         DISPLAY_TEST(test_step_clock_advances_on_simulated_time),
+        DISPLAY_TEST(test_shared_state_uses_atomic_wrappers),
         DISPLAY_TEST(test_step_clock_wraps_at_24_bits),
         DISPLAY_TEST(test_point_is_drawn_by_the_next_frame),
         DISPLAY_TEST(test_point_decays_one_step_per_step_clock),
@@ -1880,6 +1918,7 @@ int main(void)
         DISPLAY_TEST(test_step_tick_ages_the_list_without_rescanning),
         DISPLAY_TEST(test_expired_points_leave_the_list_and_clear_their_stamps),
         DISPLAY_TEST(test_replot_after_collection_survives_expiry),
+        DISPLAY_TEST(test_expired_high_bit_stamp_is_cleared),
         DISPLAY_TEST(test_full_tile_lists_every_pixel),
         DISPLAY_TEST(test_list_paints_what_the_stamps_say),
         DISPLAY_TEST(test_dark_tile_releases_its_list),

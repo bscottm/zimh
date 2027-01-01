@@ -542,12 +542,12 @@ bool sim_os_thread_stack_size(size_t *size)
 #elif defined(__APPLE__)
     *size = pthread_get_stacksize_np(pthread_self());
     return *size != 0;
-#elif defined(__linux__) || defined(__FreeBSD__)
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
     pthread_attr_t attr;
     size_t stack_size = 0;
     int err;
 
-#    if defined(__linux__)
+#    if defined(__linux__) || defined(__NetBSD__)
     err = pthread_getattr_np(pthread_self(), &attr);
 #    else
     if ((err = pthread_attr_init(&attr)) == 0 && (err = pthread_attr_get_np(pthread_self(), &attr)) != 0)

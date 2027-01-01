@@ -28,8 +28,8 @@ extern int32_t sim_tmxr_poll_count;
 extern sim_cond_t sim_tmxr_poll_cond;
 extern sim_mutex_t sim_tmxr_poll_lock;
 extern sim_thread_t sim_asynch_main_threadid;
-/* Atomic masquerading as a bool. */
-extern sim_atomic_value_t sim_idle_wait;
+/* Atomic idle-wait flag. */
+extern sim_atomic_bool_t sim_idle_wait;
 extern int32_t sim_asynch_latency;
 /* Instruction latency penalty between async event checks. */
 extern int32_t sim_asynch_inst_latency;

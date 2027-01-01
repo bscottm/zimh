@@ -292,10 +292,10 @@ uint32_t sim_idle_ms_sleep(uint_t msec)
         return sim_os_ms_sleep(msec);
     (void)sim_clock_gettime(CLOCK_REALTIME, &start_time);
     sim_mutex_lock(&sim_asynch_lock);
-    sim_atomic_put(&sim_idle_wait, (sim_atomic_type_t) true);
+    sim_atomic_bool_put(&sim_idle_wait, true);
     if (sim_cond_timedwait(&sim_asynch_wake, &sim_asynch_lock, &end_time))
         timedout = true;
-    sim_atomic_put(&sim_idle_wait, (sim_atomic_type_t) false);
+    sim_atomic_bool_put(&sim_idle_wait, false);
     sim_mutex_unlock(&sim_asynch_lock);
     (void)sim_clock_gettime(CLOCK_REALTIME, &done_time);
     if (!timedout)

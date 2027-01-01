@@ -24,8 +24,8 @@ sim_mutex_t sim_tmxr_poll_lock;
 
 sim_thread_t sim_asynch_main_threadid;
 
-/* Atomic masquerading as a bool. */
-sim_atomic_value_t sim_idle_wait;
+/* Atomic idle-wait flag. */
+sim_atomic_bool_t sim_idle_wait;
 
 int32_t sim_asynch_latency = 4000;    /* 4 usec interrupt latency */
 int32_t sim_asynch_inst_latency = 20; /* assume 5 mip simulator */
@@ -53,10 +53,10 @@ t_stat aio_init()
 
             sim_asynch_main_threadid = sim_thread_self();
             sim_eventq_enable_sharing(true);
-            sim_atomic_init(&sim_idle_wait);
+            sim_atomic_bool_init(&sim_idle_wait);
 
             /* Paranoia, defensive coding. */
-            sim_atomic_put(&sim_idle_wait, (sim_atomic_type_t) false);
+            sim_atomic_bool_put(&sim_idle_wait, false);
 #endif
 
     return SCPE_OK;
@@ -73,7 +73,7 @@ t_stat aio_cleanup()
             sim_cond_destroy(&sim_tmxr_poll_cond);
             sim_mutex_destroy(&sim_tmxr_poll_lock);
             sim_eventq_enable_sharing(false);
-            sim_atomic_destroy(&sim_idle_wait);
+            sim_atomic_bool_destroy(&sim_idle_wait);
 #endif
 
     return SCPE_OK;
@@ -101,7 +101,7 @@ void sim_aio_post(UNIT *uptr, int32_t event_time, SIM_POST_KIND kind)
               event_time, sim_vm_interval_units);
     sim_eventq_post(uptr, event_time, kind);
 
-    if ((bool)sim_atomic_get(&sim_idle_wait)) {
+    if (sim_atomic_bool_get(&sim_idle_wait)) {
         sim_debug(TIMER_DBG_IDLE, &sim_timer_dev, "waking due to event on %s after %d %s\n", sim_uname(uptr),
                   event_time, sim_vm_interval_units);
 
