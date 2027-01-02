@@ -506,10 +506,16 @@
       "inherits": ["zip-defaults"]
     },
     {
-      "name": "ubuntu-deb",
-      "displayName": "Ubuntu .deb and .tgz packaging",
+      "name": "ninja-release-tgz",
+      "displayName": "Ninja-based builds .tgz packaging",
       "configurePreset": "ninja-release",
       "configurations": ["Release"],
+      "generators": ["TGZ"]
+    },
+    {
+      "name": "ubuntu-deb",
+      "displayName": "Ubuntu .deb and .tgz packaging",
+      "inherits": ["ninja-release-tgz"],  
       "generators": ["DEB", "TGZ"]
     }
   ]

@@ -203,3 +203,7 @@ jobs:
             echo "::group:: CTest"
             ctest --preset ninja-release
             echo "::endgroup::"
+
+            echo "::group:: CPack"
+            cpack --preset ninja-release-tgz
+            echo "::endgroup::"
